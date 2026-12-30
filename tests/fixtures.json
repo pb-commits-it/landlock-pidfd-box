@@ -1,0 +1,926 @@
+{
+  "schema_version": 1,
+  "project": "landlock-pidfd-box",
+  "reference_note": "Expected bitmasks, verdicts, errno values, state transitions, and exit codes in this file are derived from the Linux Landlock v1-v6 and pidfd UAPI specifications and verified by the workspace test suite.",
+  "uapi_reference": {
+    "syscalls_unified_x86_64_aarch64": {
+      "SYS_pidfd_send_signal": 424,
+      "SYS_pidfd_open": 434,
+      "SYS_clone3": 435,
+      "SYS_close_range": 436,
+      "SYS_landlock_create_ruleset": 444,
+      "SYS_landlock_add_rule": 445,
+      "SYS_landlock_restrict_self": 446
+    },
+    "constants": {
+      "LANDLOCK_CREATE_RULESET_VERSION": 1,
+      "LANDLOCK_RULE_PATH_BENEATH": 1,
+      "LANDLOCK_RULE_NET_PORT": 2,
+      "LANDLOCK_ACCESS_FS_REFER": 8192,
+      "LANDLOCK_ACCESS_FS_TRUNCATE": 16384,
+      "LANDLOCK_ACCESS_NET_BIND_TCP": 1,
+      "LANDLOCK_ACCESS_NET_CONNECT_TCP": 2,
+      "LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET": 1,
+      "LANDLOCK_SCOPE_SIGNAL": 2,
+      "PR_SET_NO_NEW_PRIVS": 38,
+      "PR_GET_NO_NEW_PRIVS": 39,
+      "CLONE_PIDFD": 4096,
+      "PIDFD_SIGNAL_PROCESS_GROUP": 4,
+      "P_PIDFD": 3,
+      "WEXITED": 4,
+      "CLD_EXITED": 1,
+      "CLD_KILLED": 2,
+      "EPERM": 1,
+      "ESRCH": 3,
+      "EBADF": 9,
+      "EACCES": 13,
+      "SIGKILL": 9,
+      "SIGTERM": 15,
+      "SIGCHLD": 17,
+      "CLOSE_RANGE_CLOEXEC": 4,
+      "EXT4_SUPER_MAGIC": "0xEF53"
+    },
+    "abi_handled_masks": {
+      "v1": { "fs_hex": "0x1FFF", "fs_dec": 8191, "net_hex": "0x0000", "net_dec": 0, "scope_hex": "0x0000", "scope_dec": 0, "ruleset_attr_size": 8 },
+      "v2": { "fs_hex": "0x3FFF", "fs_dec": 16383, "net_hex": "0x0000", "net_dec": 0, "scope_hex": "0x0000", "scope_dec": 0, "ruleset_attr_size": 8 },
+      "v3": { "fs_hex": "0x7FFF", "fs_dec": 32767, "net_hex": "0x0000", "net_dec": 0, "scope_hex": "0x0000", "scope_dec": 0, "ruleset_attr_size": 8 },
+      "v4": { "fs_hex": "0x7FFF", "fs_dec": 32767, "net_hex": "0x0003", "net_dec": 3, "scope_hex": "0x0000", "scope_dec": 0, "ruleset_attr_size": 16 },
+      "v5": { "fs_hex": "0x7FFF", "fs_dec": 32767, "net_hex": "0x0003", "net_dec": 3, "scope_hex": "0x0000", "scope_dec": 0, "ruleset_attr_size": 16, "scope_note": "ABI v5 LANDLOCK_ACCESS_FS_IOCTL_DEV (0x8000) is not handled in this release; non-allowlisted /dev paths are rejected statically" },
+      "v6": { "fs_hex": "0x7FFF", "fs_dec": 32767, "net_hex": "0x0003", "net_dec": 3, "scope_hex": "0x0003", "scope_dec": 3, "ruleset_attr_size": 24 }
+    },
+    "preset_masks": {
+      "ro": { "dir_v1_v6": "0x000C", "file_v1_v6": "0x0004", "safe_chr_v1_v6": "0x0004" },
+      "rx": { "dir_v1_v6": "0x000D", "file_v1_v6": "0x0005", "safe_chr_v1_v6": "0x0004" },
+      "rw": { "dir_v1": "0x11BE", "dir_v2": "0x31BE", "dir_v3_v6": "0x71BE", "file_v1_v2": "0x0006", "file_v3_v6": "0x4006", "safe_chr_v1_v2": "0x0006", "safe_chr_v3_v6": "0x4006" },
+      "rwx": { "dir_v1": "0x11BF", "dir_v2": "0x31BF", "dir_v3_v6": "0x71BF", "file_v1_v2": "0x0007", "file_v3_v6": "0x4007", "safe_chr_v1_v2": "0x0006", "safe_chr_v3_v6": "0x4006" }
+    },
+    "struct_layouts_bytes": {
+      "LandlockRulesetAttr": { "size": 24, "align": 8, "packed": false, "offsets": { "handled_access_fs": 0, "handled_access_net": 8, "scoped": 16 } },
+      "LandlockPathBeneathAttr": { "size": 12, "align": 1, "packed": true, "offsets": { "allowed_access": 0, "parent_fd": 8 } },
+      "LandlockNetPortAttr": { "size": 16, "align": 8, "packed": false, "offsets": { "allowed_access": 0, "port": 8 } },
+      "CloneArgs": { "size": 88, "align": 8, "packed": false },
+      "SigInfo": { "size": 128, "align": 8, "packed": false, "offsets": { "si_signo": 0, "si_errno": 4, "si_code": 8, "si_pid": 16, "si_uid": 20, "si_status": 24 } },
+      "PollFd": { "size": 8, "align": 4, "packed": false }
+    },
+    "openat_flags_by_arch": {
+      "x86_64": { "O_DIRECTORY": "0x10000", "O_NOFOLLOW": "0x20000", "O_CLOEXEC": "0x80000", "O_PATH": "0x200000", "uapi_header": "include/uapi/asm-generic/fcntl.h" },
+      "aarch64": { "O_DIRECTORY": "0x4000", "O_NOFOLLOW": "0x8000", "O_CLOEXEC": "0x80000", "O_PATH": "0x200000", "uapi_header": "arch/arm64/include/uapi/asm/fcntl.h" }
+    }
+  },
+  "fixtures": [
+    {
+      "id": "FX-01",
+      "category": "worked_example_a_compile_traversal",
+      "acceptance_ids": ["AT-02"],
+      "description": "Lexical path traversal (..) and non-canonical rule paths fail closed at policy compile time with zero syscalls.",
+      "input_policy": {
+        "schema_version": 1,
+        "abi_mode": "strict",
+        "fs_abi": 3,
+        "min_abi": null,
+        "exec": { "path": "/usr/bin/env", "argv": ["env"], "cwd": "/srv/jail/work", "clear_env": true, "allow_ld_env": false, "env": {} },
+        "fs_rules": [
+          { "path": "/usr", "access": "rx" },
+          { "path": "/srv/jail/work/../etc/shadow", "access": "ro" }
+        ],
+        "net": { "mode": "unrestricted", "bind_ports": [], "connect_ports": [] },
+        "limits": { "timeout_ms": 5000, "kill_grace_ms": 0, "isolate_pgid": true }
+      },
+      "additional_invalid_paths": ["/srv//work", "/srv/work/", "relative/path", "/"],
+      "expected": {
+        "stage": "policy_compile",
+        "verdict": "REJECT",
+        "error": "PolicyError::NonCanonicalPath",
+        "root_path_error": "PolicyError::RootPathForbidden",
+        "exit_code": 65,
+        "syscalls_issued": 0
+      }
+    },
+    {
+      "id": "FX-02",
+      "category": "worked_example_a_pin_trailing_symlink_and_safe_devices",
+      "acceptance_ids": ["AT-16"],
+      "discriminators": ["D3a", "D3b"],
+      "description": "Trailing symlink <work_dir>/allowed/escape_link -> <work_dir>/outside is pinned via O_PATH|O_NOFOLLOW|O_CLOEXEC and rejected with exact variant PinError::SymlinkTarget; safe virtual char device /dev/null is pinned as SafeCharDevice while FIFOs and non-allowlisted devices fail UnsupportedFileType.",
+      "filesystem_setup": {
+        "fs_type": "ext4",
+        "path_template_note": "Live tests substitute the unprivileged writable --work-dir for <work_dir>.",
+        "entries": [
+          { "path": "<work_dir>/allowed", "kind": "dir" },
+          { "path": "<work_dir>/outside", "kind": "dir" },
+          { "path": "<work_dir>/allowed/escape_link", "kind": "symlink", "target": "<work_dir>/outside" },
+          { "path": "<work_dir>/allowed/test_fifo", "kind": "fifo" }
+        ]
+      },
+      "rule_under_test": { "path": "<work_dir>/allowed/escape_link", "access": "ro" },
+      "device_pin_checks": [
+        { "path": "/dev/null", "access": "rw", "expected_kind": "PinnedKind::SafeCharDevice", "expected_allowed_access_v3_v6": "0x4006" },
+        { "path": "<work_dir>/allowed/test_fifo", "access": "rw", "expected_error": "PinError::UnsupportedFileType", "exit_code": 66 }
+      ],
+      "expected": {
+        "stage": "descriptor_pin",
+        "verdict": "REJECT",
+        "observed_mode_mask": "0o120000",
+        "error": "PinError::SymlinkTarget",
+        "exit_code": 66,
+        "child_spawned": false
+      }
+    },
+    {
+      "id": "FX-03",
+      "category": "worked_example_a_pin_intermediate_symlink",
+      "acceptance_ids": ["AT-16"],
+      "discriminator": "D3a",
+      "description": "Intermediate symlink <work_dir>/sub -> <work_dir>/outside is rejected during component-by-component walk with O_PATH|O_NOFOLLOW|O_DIRECTORY|O_CLOEXEC.",
+      "filesystem_setup": {
+        "fs_type": "ext4",
+        "entries": [
+          { "path": "<work_dir>/outside/secret.txt", "kind": "file", "mode": "0644" },
+          { "path": "<work_dir>/sub", "kind": "symlink", "target": "<work_dir>/outside" }
+        ]
+      },
+      "rule_under_test": { "path": "<work_dir>/sub/secret.txt", "access": "ro" },
+      "expected": {
+        "stage": "descriptor_pin",
+        "verdict": "REJECT",
+        "failing_component": "sub",
+        "kernel_errno_one_of": ["ENOTDIR", "ELOOP"],
+        "error": "PinError::SymlinkOrNonDirComponent",
+        "exit_code": 66,
+        "child_spawned": false
+      }
+    },
+    {
+      "id": "FX-04",
+      "category": "worked_example_a_runtime_landlock_eacces",
+      "acceptance_ids": ["AT-17"],
+      "discriminators": ["D1", "D10"],
+      "description": "Inside jailed child (ABI v6, handled_access_fs=0x7FFF, scoped=0x0003), reads/writes inside rw <work_dir>/allowed succeed while DAC-readable symlink-to-outside/secret.txt, .. traversal, truncate(outside/victim.txt, 0), and direct execve inside rw dir all fail with EACCES.",
+      "simulated_kernel_abi": 6,
+      "filesystem_setup": {
+        "fs_type": "ext4",
+        "pre_jail_dac_baseline": [
+          { "path": "<work_dir>/outside/secret.txt", "mode": "0644", "dac_readable_without_landlock": true },
+          { "path": "<work_dir>/outside/victim.txt", "mode": "0644", "initial_size_bytes": 15, "dac_writable_without_landlock": true }
+        ]
+      },
+      "input_policy": {
+        "schema_version": 1,
+        "abi_mode": "strict",
+        "fs_abi": 3,
+        "min_abi": null,
+        "scope": { "abstract_unix_socket": true, "signal": true },
+        "exec": { "path": "/usr/bin/env", "argv": ["env"], "cwd": "<work_dir>/allowed", "clear_env": true, "allow_ld_env": false, "allow_ipc_env": false, "env": {} },
+        "fs_rules": [
+          { "path": "/usr", "access": "rx" },
+          { "path": "<work_dir>/allowed", "access": "rw" }
+        ],
+        "net": { "mode": "unrestricted", "bind_ports": [], "connect_ports": [] },
+        "limits": { "timeout_ms": 5000, "kill_grace_ms": 0, "isolate_pgid": true }
+      },
+      "expected": {
+        "verdict": "ALLOW_PLAN",
+        "effective_abi": 6,
+        "handled_access_fs": "0x7FFF",
+        "handled_access_net": "0x0000",
+        "scoped": "0x0003",
+        "ruleset_attr_size": 24,
+        "installed_rules": [
+          { "path": "/usr", "kind": "dir", "allowed_access": "0x000D" },
+          { "path": "<work_dir>/allowed", "kind": "dir", "allowed_access": "0x71BE" }
+        ],
+        "runtime_probes": [
+          { "op": "create_write_truncate", "path": "<work_dir>/allowed/out.txt", "expected": "ALLOW" },
+          { "op": "symlink_create", "path": "<work_dir>/allowed/to_secret", "target": "<work_dir>/outside/secret.txt", "expected": "ALLOW" },
+          { "op": "open_read_via_symlink", "path": "<work_dir>/allowed/to_secret", "resolved_target": "<work_dir>/outside/secret.txt", "expected": "DENY", "errno": 13, "errno_name": "EACCES" },
+          { "op": "open_read_traversal", "path": "<work_dir>/allowed/../outside/secret.txt", "resolved_target": "<work_dir>/outside/secret.txt", "expected": "DENY", "errno": 13, "errno_name": "EACCES" },
+          { "op": "truncate_outside_file", "path": "<work_dir>/outside/victim.txt", "length": 0, "expected": "DENY", "errno": 13, "errno_name": "EACCES", "post_run_size_bytes": 15, "reason": "B3: LANDLOCK_ACCESS_FS_TRUNCATE (0x4000) handled in strict mode" },
+          { "op": "execve_writable_payload", "path": "<work_dir>/allowed/payload", "expected": "DENY", "errno": 13, "errno_name": "EACCES", "reason": "Direct-execve W^X: EXECUTE (0x0001) excluded from rw (0x71BE); ld.so/interpreters/mmap(PROT_EXEC) remain inside jail" }
+        ]
+      }
+    },
+    {
+      "id": "FX-05",
+      "category": "worked_example_b_strict_v3_v4_refusal",
+      "acceptance_ids": ["AT-07"],
+      "discriminator": "D2",
+      "description": "Strict mode refuses ABI v4 TCP port policy on an ABI v3 kernel instead of silently downgrading (scope disabled to isolate TCP negotiation).",
+      "simulated_kernel_abi": 3,
+      "input_policy": {
+        "schema_version": 1,
+        "abi_mode": "strict",
+        "fs_abi": 3,
+        "min_abi": null,
+        "scope": { "abstract_unix_socket": false, "signal": false },
+        "exec": { "path": "/usr/bin/env", "argv": ["env"], "cwd": "/srv/jail/work", "clear_env": true, "allow_ld_env": false, "allow_ipc_env": false, "env": {} },
+        "fs_rules": [
+          { "path": "/usr", "access": "rx" },
+          { "path": "/srv/jail/work", "access": "rw" }
+        ],
+        "net": { "mode": "allowlist_tcp", "bind_ports": [18080], "connect_ports": [5432] },
+        "limits": { "timeout_ms": 5000, "kill_grace_ms": 0, "isolate_pgid": true }
+      },
+      "expected": {
+        "stage": "abi_negotiation",
+        "verdict": "REJECT",
+        "error": "AbiError::InsufficientKernelAbi",
+        "required_abi": 4,
+        "detected_abi": 3,
+        "requested_fs": "0x7FFF",
+        "requested_net": "0x0003",
+        "requested_scope": "0x0000",
+        "missing_fs": "0x0000",
+        "missing_net": "0x0003",
+        "missing_scope": "0x0000",
+        "downgrades": ["net_bind_tcp", "net_connect_tcp"],
+        "missing_features": ["LANDLOCK_ACCESS_NET_BIND_TCP", "LANDLOCK_ACCESS_NET_CONNECT_TCP"],
+        "exit_code": 67,
+        "child_spawned": false
+      }
+    },
+    {
+      "id": "FX-06",
+      "category": "worked_example_b_best_effort_v3_v4_downgrade",
+      "acceptance_ids": ["AT-08"],
+      "description": "Best-effort mode with min_abi=1 on ABI v3 clamps to v3, drops TCP net rules with explicit downgrade audit, and preserves full v3 FS confinement (scope disabled to isolate TCP downgrade).",
+      "simulated_kernel_abi": 3,
+      "input_policy": {
+        "schema_version": 1,
+        "abi_mode": "best_effort",
+        "fs_abi": 3,
+        "min_abi": 1,
+        "scope": { "abstract_unix_socket": false, "signal": false },
+        "exec": { "path": "/usr/bin/env", "argv": ["env"], "cwd": "/srv/jail/work", "clear_env": true, "allow_ld_env": false, "allow_ipc_env": false, "env": {} },
+        "fs_rules": [
+          { "path": "/usr", "access": "rx" },
+          { "path": "/srv/jail/work", "access": "rw" }
+        ],
+        "net": { "mode": "allowlist_tcp", "bind_ports": [18080], "connect_ports": [5432] },
+        "limits": { "timeout_ms": 5000, "kill_grace_ms": 0, "isolate_pgid": true }
+      },
+      "expected": {
+        "stage": "abi_negotiation",
+        "verdict": "ALLOW_WITH_DOWNGRADE",
+        "effective_abi": 3,
+        "handled_access_fs": "0x7FFF",
+        "handled_access_net": "0x0000",
+        "scoped": "0x0000",
+        "ruleset_attr_size": 8,
+        "dropped_net_rules": 2,
+        "downgraded_fs": "0x0000",
+        "downgraded_net": "0x0003",
+        "downgraded_scope": "0x0000",
+        "downgrades": ["net_bind_tcp", "net_connect_tcp"],
+        "downgraded_features": ["LANDLOCK_ACCESS_NET_BIND_TCP", "LANDLOCK_ACCESS_NET_CONNECT_TCP"]
+      }
+    },
+    {
+      "id": "FX-07",
+      "category": "worked_example_b_best_effort_min_abi_floor",
+      "acceptance_ids": ["AT-09"],
+      "description": "Best-effort mode still fails closed when detected kernel ABI is below explicit min_abi floor.",
+      "simulated_kernel_abi": 3,
+      "input_policy_delta_from_FX_06": { "min_abi": 4 },
+      "expected": {
+        "stage": "abi_negotiation",
+        "verdict": "REJECT",
+        "error": "AbiError::BelowMinAbi",
+        "min_abi": 4,
+        "detected_abi": 3,
+        "exit_code": 67,
+        "child_spawned": false
+      }
+    },
+    {
+      "id": "FX-08",
+      "category": "worked_example_b_strict_v4_tcp_port_allowlist",
+      "acceptance_ids": ["AT-10", "AT-19"],
+      "discriminator": "D9",
+      "description": "Strict ABI v4 TCP policy (scope disabled) succeeds on ABI v4 and v5 with exact 16-byte ruleset_attr_size, enforcing TCP bind/connect port allowlists.",
+      "simulated_kernel_abis": [4, 5],
+      "input_policy_ref": "FX-05",
+      "expected": {
+        "stage": "abi_negotiation",
+        "verdict": "ALLOW_PLAN",
+        "effective_abi_by_kernel": { "4": 4, "5": 5 },
+        "handled_access_fs": "0x7FFF",
+        "handled_access_net": "0x0003",
+        "scoped": "0x0000",
+        "ruleset_attr_size": 16,
+        "dropped_net_rules": 0,
+        "downgrades": [],
+        "downgraded_features": [],
+        "net_rules": [
+          { "allowed_access": "0x0001", "port": 18080 },
+          { "allowed_access": "0x0002", "port": 5432 }
+        ],
+        "runtime_tcp_probes": [
+          { "op": "tcp_bind", "addr": "127.0.0.1", "port": 18080, "expected": "ALLOW" },
+          { "op": "tcp_bind", "addr": "127.0.0.1", "port": 18081, "expected": "DENY", "errno": 13, "errno_name": "EACCES" },
+          { "op": "tcp_connect", "addr": "127.0.0.1", "port": 5432, "expected": "ALLOW_LANDLOCK" },
+          { "op": "tcp_connect", "addr": "192.0.2.1", "port": 443, "expected": "DENY", "errno": 13, "errno_name": "EACCES" }
+        ]
+      }
+    },
+    {
+      "id": "FX-09",
+      "category": "worked_example_b_landlock_unavailable",
+      "acceptance_ids": ["AT-11"],
+      "description": "When kernel reports ENOSYS or EOPNOTSUPP (abi=0), BOTH strict and best_effort modes fail closed and never execute unconfined.",
+      "simulated_kernel_abi": 0,
+      "abi_modes_tested": ["strict", "best_effort"],
+      "expected": {
+        "stage": "abi_negotiation",
+        "verdict": "REJECT",
+        "error": "AbiError::LandlockUnavailable",
+        "exit_code": 67,
+        "child_spawned": false
+      }
+    },
+    {
+      "id": "FX-10",
+      "category": "worked_example_c_pidfd_timeout_reap",
+      "acceptance_ids": ["AT-14", "AT-20"],
+      "discriminator": "D12",
+      "description": "Race-free pidfd timeout sequence on both Linux < 6.9 and Linux >= 6.9: clone3(CLONE_PIDFD) -> poll monotonic deadline (EINTR-safe) -> direct pidfd_send_signal(pidfd, SIGKILL, NULL, 0) FIRST on every kernel -> pinned group signal (PIDFD_SIGNAL_PROCESS_GROUP on Linux >= 6.9 or kill(-child_pid, SIGKILL) otherwise, ESRCH non-fatal) -> waitid(P_PIDFD, WEXITED) -> close(pidfd).",
+      "trace_input": {
+        "timeout_ms": 200,
+        "kill_grace_ms": 0,
+        "isolate_pgid": true,
+        "child_pid": 42107,
+        "pidfd": 5,
+        "events": [
+          { "t_ms": 1, "event": "err_pipe_eof" },
+          { "t_ms": 95, "event": "poll_eintr" },
+          { "t_ms": 200, "event": "poll_timeout" },
+          { "t_ms": 201, "event": "waitid_returned", "si_code": 2, "si_status": 9, "si_pid": 42107 }
+        ]
+      },
+      "expected": {
+        "state_transitions": ["Starting", "Running", "KillSignaled", "Reaped"],
+        "required_syscall_order": [
+          "clone3(CLONE_PIDFD)",
+          "poll(remaining_ms=105_after_eintr)",
+          "pidfd_send_signal(pidfd=5, sig=9, flags=0)",
+          "group_signal(pidfd_send_signal(pidfd=5, sig=9, flags=PIDFD_SIGNAL_PROCESS_GROUP) on Linux>=6.9 | kill(pgid=-42107, sig=9) on Linux<6.9)",
+          "waitid(P_PIDFD, pidfd=5, WEXITED)",
+          "close(pidfd=5)"
+        ],
+        "required_syscall_order_linux_lt_6_9": [
+          "clone3(CLONE_PIDFD)",
+          "poll(remaining_ms=105_after_eintr)",
+          "pidfd_send_signal(pidfd=5, sig=9, flags=0)",
+          "kill(pgid=-42107, sig=9)",
+          "waitid(P_PIDFD, pidfd=5, WEXITED)",
+          "close(pidfd=5)"
+        ],
+        "required_syscall_order_linux_ge_6_9": [
+          "clone3(CLONE_PIDFD)",
+          "poll(remaining_ms=105_after_eintr)",
+          "pidfd_send_signal(pidfd=5, sig=9, flags=0)",
+          "pidfd_send_signal(pidfd=5, sig=9, flags=PIDFD_SIGNAL_PROCESS_GROUP)",
+          "waitid(P_PIDFD, pidfd=5, WEXITED)",
+          "close(pidfd=5)"
+        ],
+        "group_signal_esrch_non_fatal": true,
+        "outcome": "TimedOut",
+        "term_signal": 9,
+        "exit_code": 124,
+        "post_reap_signals": 0,
+        "zombies_remaining": 0
+      }
+    },
+    {
+      "id": "FX-11",
+      "category": "worked_example_c_pidfd_boundary_exit_race",
+      "acceptance_ids": ["AT-14"],
+      "discriminator": "D7",
+      "description": "Child exits naturally at exact deadline boundary right before pidfd_send_signal; unreaped zombie pins struct pid so signal cannot hit any reused PID, and Reaped state forbids post-reap signaling.",
+      "trace_input": {
+        "timeout_ms": 200,
+        "kill_grace_ms": 0,
+        "isolate_pgid": true,
+        "child_pid": 42107,
+        "pidfd": 5,
+        "events": [
+          { "t_ms": 1, "event": "err_pipe_eof" },
+          { "t_ms": 200, "event": "poll_timeout_concurrent_child_exit" },
+          { "t_ms": 200, "event": "pidfd_send_signal_on_zombie", "returns": 0 },
+          { "t_ms": 201, "event": "waitid_returned", "si_code": 1, "si_status": 0, "si_pid": 42107 }
+        ]
+      },
+      "expected": {
+        "state_transitions": ["Starting", "Running", "KillSignaled", "Reaped"],
+        "outcome": "TimedOut",
+        "exit_code": 124,
+        "reaped_si_code": 1,
+        "reaped_si_status": 0,
+        "misdirected_signals": 0,
+        "post_reap_signal_attempt_result": "REJECTED_BY_STATE_MACHINE",
+        "reaped_pid": 42107,
+        "zombies_remaining": 0
+      }
+    },
+    {
+      "id": "FX-12",
+      "category": "json_parser_bounds",
+      "acceptance_ids": ["AT-01"],
+      "description": "Strict bounded RFC 8259 parser rejects duplicate keys, unknown fields, nesting > 8, and inputs > 65536 bytes.",
+      "cases": [
+        { "sub_id": "FX-12a", "raw_json": "{\"schema_version\":1,\"abi_mode\":\"strict\",\"abi_mode\":\"best_effort\"}", "expected_error": "ParseError::DuplicateKey", "exit_code": 64 },
+        { "sub_id": "FX-12b", "raw_json": "{\"schema_version\":1,\"unknown_flag\":true}", "expected_error": "ParseError::UnknownField", "exit_code": 64 },
+        { "sub_id": "FX-12c", "synthetic": "65537_bytes_payload", "expected_error": "ParseError::InputTooLarge", "exit_code": 64 },
+        { "sub_id": "FX-12d", "synthetic": "9_nested_objects", "expected_error": "ParseError::NestingTooDeep", "exit_code": 64 }
+      ]
+    },
+    {
+      "id": "FX-13",
+      "category": "policy_shadowing_and_duplicates",
+      "acceptance_ids": ["AT-03"],
+      "discriminator": "D8",
+      "description": "Verifier rejects component-wise AncestorWidensChild (rw parent above ro child) and DuplicatePath while allowing sibling non-prefix paths (/work vs /workshop).",
+      "fs_rules_widened": [
+        { "path": "/srv/jail/work", "access": "rw" },
+        { "path": "/srv/jail/work/secrets", "access": "ro" }
+      ],
+      "fs_rules_non_colliding_prefix": [
+        { "path": "/srv/jail/work", "access": "rw" },
+        { "path": "/srv/jail/workshop", "access": "ro" }
+      ],
+      "fs_rules_duplicate": [
+        { "path": "/usr", "access": "rx" },
+        { "path": "/usr", "access": "ro" }
+      ],
+      "expected": {
+        "widened_error": "PolicyError::AncestorWidensChild",
+        "widened_bits_hex": "0x71B2",
+        "widened_bits_dec": 29106,
+        "non_colliding_prefix_verdict": "ALLOW",
+        "duplicate_error": "PolicyError::DuplicatePath",
+        "exit_code": 65
+      }
+    },
+    {
+      "id": "FX-14",
+      "category": "policy_exec_and_cwd_coverage",
+      "acceptance_ids": ["AT-04"],
+      "description": "Verifier requires exec.path to be lexically covered by rx/rwx (not rw or symlinked /bin alias) and exec.cwd to be covered by an allowed rule.",
+      "cases": [
+        { "sub_id": "FX-14a", "exec_path": "/srv/jail/work/tool", "fs_rules": [{ "path": "/srv/jail/work", "access": "rw" }], "expected_error": "PolicyError::ExecNotAllowed", "exit_code": 65 },
+        { "sub_id": "FX-14b", "exec_path": "/usr/bin/env", "cwd": "/tmp/unlisted", "fs_rules": [{ "path": "/usr", "access": "rx" }], "expected_error": "PolicyError::CwdNotAllowed", "exit_code": 65 },
+        { "sub_id": "FX-14c", "exec_path": "/bin/sh", "cwd": "/srv/jail/work", "fs_rules": [{ "path": "/usr", "access": "rx" }, { "path": "/srv/jail/work", "access": "rw" }], "expected_error": "PolicyError::ExecNotAllowed", "exit_code": 65 }
+      ]
+    },
+    {
+      "id": "FX-15",
+      "category": "policy_env_hygiene",
+      "acceptance_ids": ["AT-05"],
+      "discriminator": "D6",
+      "description": "Verifier forbids host environment inheritance (clear_env=false) and rejects LD_* linker keys and IPC-discovery env vars unless explicitly opted in.",
+      "cases": [
+        { "sub_id": "FX-15a", "clear_env": false, "expected_error": "PolicyError::HostEnvInheritanceForbidden", "exit_code": 65 },
+        { "sub_id": "FX-15b", "clear_env": true, "allow_ld_env": false, "allow_ipc_env": false, "env": { "LD_PRELOAD": "/srv/jail/work/inject.so" }, "expected_error": "PolicyError::DangerousEnvKey", "exit_code": 65 },
+        { "sub_id": "FX-15c", "clear_env": true, "allow_ld_env": false, "allow_ipc_env": false, "env": { "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus", "SSH_AUTH_SOCK": "/run/user/1000/ssh.sock", "XDG_RUNTIME_DIR": "/run/user/1000" }, "expected_error": "PolicyError::DangerousEnvKey", "exit_code": 65 }
+      ]
+    },
+    {
+      "id": "FX-16",
+      "category": "policy_resource_caps_and_port_zero",
+      "acceptance_ids": ["AT-06"],
+      "description": "Verifier enforces TCP port != 0, min_abi in 1..=6, and hard policy rule/timeout/grace bounds.",
+      "cases": [
+        { "sub_id": "FX-16a", "net": { "mode": "allowlist_tcp", "bind_ports": [0], "connect_ports": [] }, "expected_error": "PolicyError::PortZeroForbidden", "exit_code": 65 },
+        { "sub_id": "FX-16b", "synthetic": "129_fs_rules", "expected_error": "PolicyError::TooManyFsRules", "exit_code": 65 },
+        { "sub_id": "FX-16c", "synthetic": "65_net_ports", "expected_error": "PolicyError::TooManyNetRules", "exit_code": 65 },
+        { "sub_id": "FX-16d", "timeout_ms": 300001, "expected_error": "PolicyError::TimeoutOutOfRange", "exit_code": 65 },
+        { "sub_id": "FX-16e", "timeout_ms": 1000, "kill_grace_ms": 2000, "expected_error": "PolicyError::GraceOutOfRange", "exit_code": 65 },
+        { "sub_id": "FX-16f", "min_abi": 7, "expected_error": "PolicyError::InvalidMinAbi", "exit_code": 65 }
+      ]
+    },
+    {
+      "id": "FX-17",
+      "category": "abi_fs_truncate_strict_and_best_effort_b3",
+      "acceptance_ids": ["AT-12"],
+      "discriminator": "D10",
+      "description": "B3: LANDLOCK_ACCESS_FS_TRUNCATE (0x4000) is required whenever FS protection is active. Strict mode refuses both k < 3 and fs_abi < 3 (even on k >= 3, recording fs_truncate and never reporting downgrades=[]); best_effort records fs_truncate with explicit warning.",
+      "cases": [
+        {
+          "sub_id": "FX-17a",
+          "abi_mode": "strict",
+          "fs_abi": 3,
+          "scope": { "abstract_unix_socket": false, "signal": false },
+          "net_mode": "unrestricted",
+          "simulated_kernel_abi": 2,
+          "expected_verdict": "REJECT",
+          "expected_error": "AbiError::InsufficientKernelAbi",
+          "missing_fs": "0x4000",
+          "missing_net": "0x0000",
+          "missing_scope": "0x0000",
+          "downgrades": ["fs_truncate"],
+          "exit_code": 67
+        },
+        {
+          "sub_id": "FX-17b",
+          "abi_mode": "strict",
+          "fs_abi": 1,
+          "scope": { "abstract_unix_socket": false, "signal": false },
+          "net_mode": "unrestricted",
+          "simulated_kernel_abi": 1,
+          "expected_verdict": "REJECT",
+          "expected_error": "AbiError::StrictModeTruncateRequired",
+          "missing_fs": "0x6000",
+          "missing_net": "0x0000",
+          "missing_scope": "0x0000",
+          "downgrades": ["fs_refer", "fs_truncate"],
+          "exit_code": 67
+        },
+        {
+          "sub_id": "FX-17c",
+          "abi_mode": "strict",
+          "fs_abi_cases": [
+            { "fs_abi": 1, "simulated_kernel_abi": 6, "missing_fs": "0x6000", "downgrades": ["fs_refer", "fs_truncate"] },
+            { "fs_abi": 2, "simulated_kernel_abi": 6, "missing_fs": "0x4000", "downgrades": ["fs_truncate"] }
+          ],
+          "scope": { "abstract_unix_socket": false, "signal": false },
+          "net_mode": "unrestricted",
+          "expected_verdict": "REJECT",
+          "expected_error": "AbiError::StrictModeTruncateRequired",
+          "exit_code": 67
+        },
+        {
+          "sub_id": "FX-17d",
+          "abi_mode": "best_effort",
+          "min_abi": 1,
+          "scope": { "abstract_unix_socket": false, "signal": false },
+          "net_mode": "unrestricted",
+          "subcases": [
+            {
+              "fs_abi": 1,
+              "simulated_kernel_abi": 1,
+              "expected_verdict": "ALLOW_WITH_DOWNGRADE",
+              "effective_abi": 1,
+              "handled_access_fs": "0x1FFF",
+              "handled_access_net": "0x0000",
+              "scoped": "0x0000",
+              "ruleset_attr_size": 8,
+              "rw_dir_mask": "0x11BE",
+              "downgraded_fs": "0x6000",
+              "downgrades": ["fs_refer", "fs_truncate"],
+              "downgrade_warning": "truncate(2) unrestricted on all DAC-writable host files"
+            },
+            {
+              "fs_abi": 1,
+              "simulated_kernel_abi": 6,
+              "expected_verdict": "ALLOW_WITH_DOWNGRADE",
+              "effective_abi": 6,
+              "handled_access_fs": "0x1FFF",
+              "handled_access_net": "0x0000",
+              "scoped": "0x0000",
+              "ruleset_attr_size": 8,
+              "rw_dir_mask": "0x11BE",
+              "downgraded_fs": "0x6000",
+              "downgrades": ["fs_refer", "fs_truncate"],
+              "downgrade_warning": "truncate(2) unrestricted on all DAC-writable host files"
+            },
+            {
+              "fs_abi": 2,
+              "simulated_kernel_abi": 6,
+              "expected_verdict": "ALLOW_WITH_DOWNGRADE",
+              "effective_abi": 6,
+              "handled_access_fs": "0x3FFF",
+              "handled_access_net": "0x0000",
+              "scoped": "0x0000",
+              "ruleset_attr_size": 8,
+              "rw_dir_mask": "0x31BE",
+              "downgraded_fs": "0x4000",
+              "downgrades": ["fs_truncate"],
+              "downgrade_warning": "truncate(2) unrestricted on all DAC-writable host files"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "FX-18",
+      "category": "lifecycle_stdio_cap_err_pipe_echild_attr_size_and_group_esrch",
+      "acceptance_ids": ["AT-14"],
+      "discriminators": ["D9", "D12"],
+      "description": "Unified poll loop caps stdout without deadlock, reads err_pipe before pidfd in Starting, handles waitid ECHILD and ENOSYS gate-EOF cleanly, verifies exact ruleset_attr_size (8/16/24) at SysOps boundary, and treats group-signal ESRCH as non-fatal after direct pidfd signal.",
+      "cases": [
+        {
+          "sub_id": "FX-18a",
+          "max_stdout_bytes": 65536,
+          "child_emits_bytes": 262144,
+          "expected_captured_bytes": 65536,
+          "expected_stdout_truncated": true,
+          "expected_deadlock": false,
+          "expected_exit_code": 0
+        },
+        {
+          "sub_id": "FX-18b",
+          "err_pipe_payload": { "stage": 5, "errno": 1, "detail": 0, "reserved": 0 },
+          "expected_error": "JailError::ChildSetupFailed",
+          "expected_stage_name": "RestrictSelf",
+          "expected_errno_name": "EPERM",
+          "expected_exit_code": 68
+        },
+        {
+          "sub_id": "FX-18c",
+          "scenario": "starting_both_err_r_and_pidfd_ready_same_poll_tick",
+          "err_pipe_payload": { "stage": 5, "errno": 1, "detail": 0, "reserved": 0 },
+          "expected_poll_read_order": ["err_r", "pidfd"],
+          "expected_error": "JailError::ChildSetupFailed",
+          "expected_exit_code": 68
+        },
+        {
+          "sub_id": "FX-18d",
+          "scenario": "waitid_returns_echild",
+          "expected_error": "JailError::ChildAlreadyReapedEchild",
+          "expected_exit_code": 68
+        },
+        {
+          "sub_id": "FX-18e",
+          "scenario": "clone3_enosys_fallback_gate_pipe_eof",
+          "expected_child_action": "_exit(126)_without_execve"
+        },
+        {
+          "sub_id": "FX-18f",
+          "scenario": "mock_sysops_ruleset_attr_size_verification",
+          "discriminator": "D9",
+          "expected_sizes": [
+            { "handled_access_net": "0x0000", "scoped": "0x0000", "expected_size": 8 },
+            { "handled_access_net": "0x0003", "scoped": "0x0000", "expected_size": 16 },
+            { "handled_access_net": "0x0000", "scoped": "0x0003", "expected_size": 24 },
+            { "handled_access_net": "0x0003", "scoped": "0x0003", "expected_size": 24 }
+          ]
+        },
+        {
+          "sub_id": "FX-18g",
+          "scenario": "timeout_group_signal_returns_esrch_non_fatal",
+          "discriminator": "D12",
+          "isolate_pgid": true,
+          "kernel_paths_tested": ["linux_lt_6_9_kill_neg_pgid", "linux_ge_6_9_pidfd_signal_process_group"],
+          "direct_signal": { "call": "pidfd_send_signal(pidfd=5, sig=9, flags=0)", "returns": 0 },
+          "group_signal": { "returns_errno": 3, "returns_errno_name": "ESRCH", "treated_as_non_fatal": true },
+          "waitid_returns": { "si_code": 2, "si_status": 9, "si_pid": 42107 },
+          "expected_outcome": "TimedOut",
+          "expected_exit_code": 124,
+          "expected_hang": false
+        }
+      ]
+    },
+    {
+      "id": "FX-19",
+      "category": "uapi_struct_layout",
+      "acceptance_ids": ["AT-15"],
+      "discriminator": "D4",
+      "description": "Compile-time ABI assertions in safe src/sys/uapi.rs verify 24-byte LandlockRulesetAttr (scoped at offset 16), 12-byte packed LandlockPathBeneathAttr, and exact field offsets on x86_64 and aarch64.",
+      "expected": {
+        "LandlockPathBeneathAttr_size": 12,
+        "LandlockRulesetAttr_size": 24,
+        "LandlockRulesetAttr_handled_access_net_offset": 8,
+        "LandlockRulesetAttr_scoped_offset": 16,
+        "LandlockNetPortAttr_size": 16,
+        "CloneArgs_size": 88,
+        "SigInfo_size": 128,
+        "SigInfo_si_pid_offset": 16,
+        "SigInfo_si_status_offset": 24,
+        "PollFd_size": 8
+      }
+    },
+    {
+      "id": "FX-20",
+      "category": "regular_file_rule_bitmasking",
+      "acceptance_ids": ["AT-18"],
+      "discriminator": "D5",
+      "description": "Pinning a single regular file masks directory-only bits (0x3FF8) out of allowed_access so kernel landlock_add_rule never fails EINVAL.",
+      "simulated_kernel_abi": 6,
+      "rule_target": { "path": "<work_dir>/data/input.txt", "pinned_kind": "RegularFile" },
+      "expected": {
+        "ro_file_access": "0x0004",
+        "rx_file_access": "0x0005",
+        "rw_file_access": "0x4006",
+        "rwx_file_access": "0x4007",
+        "dir_only_overlap": "0x0000",
+        "sibling_path_probe": { "path": "<work_dir>/data/other.txt", "expected": "DENY", "errno": 13, "errno_name": "EACCES" }
+      }
+    },
+    {
+      "id": "FX-21",
+      "category": "live_env_and_fd_hygiene",
+      "acceptance_ids": ["AT-21"],
+      "discriminator": "D6",
+      "description": "Jailed child sees only allowlisted env keys (host secrets & IPC env vars scrubbed) and verifies FD closure via fcntl(F_GETFD) sweep 3..=64 without requiring /proc.",
+      "parent_ambient_state": {
+        "ambient_env": {
+          "JAIL_HOST_SECRET": "sentinel_value",
+          "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+          "SSH_AUTH_SOCK": "/run/user/1000/ssh.sock",
+          "XDG_RUNTIME_DIR": "/run/user/1000"
+        },
+        "leaked_non_cloexec_fd": 7
+      },
+      "allowlisted_env": { "LC_ALL": "C" },
+      "expected": {
+        "child_visible_env": { "LC_ALL": "C" },
+        "child_sees_host_secret": false,
+        "child_sees_ipc_env_vars": false,
+        "fcntl_f_getfd_sweep_range": "3..=64",
+        "fcntl_f_getfd_sweep_errno_name": "EBADF",
+        "child_read_fd_7_errno": 9,
+        "child_read_fd_7_errno_name": "EBADF"
+      }
+    },
+    {
+      "id": "FX-22",
+      "category": "live_rlimit_enforcement",
+      "acceptance_ids": ["AT-22"],
+      "description": "Child pre-exec prlimit64 enforces rlim_cur == rlim_max for RLIMIT_CORE=0, RLIMIT_FSIZE, and RLIMIT_NOFILE without requiring privileges.",
+      "configured_limits": {
+        "rlimit_fsize_bytes": 4096,
+        "rlimit_nofile": 24,
+        "disable_core_dumps": true
+      },
+      "expected": {
+        "observed_rlimit_core_cur": 0,
+        "observed_rlimit_core_max": 0,
+        "rlim_cur_equals_rlim_max": true,
+        "raise_soft_limit_errno": 1,
+        "raise_soft_limit_errno_name": "EPERM",
+        "write_8192_bytes_result": "DENY_EFBIG_OR_SIGXFSZ",
+        "open_30_fds_result": "DENY_EMFILE"
+      }
+    },
+    {
+      "id": "FX-23",
+      "category": "live_descendant_inheritance",
+      "acceptance_ids": ["AT-23"],
+      "discriminator": "D1",
+      "description": "PR_SET_NO_NEW_PRIVS and Landlock rulesets are irrevocably inherited by child and grandchild processes, verified via prctl(PR_GET_NO_NEW_PRIVS) without requiring /proc.",
+      "expected": {
+        "grandchild_prctl_get_no_new_privs": 1,
+        "grandchild_open_outside_secret": { "path": "<work_dir>/outside/secret.txt", "expected": "DENY", "errno": 13, "errno_name": "EACCES" },
+        "grandchild_open_etc_passwd": { "expected": "DENY", "errno": 13, "errno_name": "EACCES" }
+      }
+    },
+    {
+      "id": "FX-24",
+      "category": "b1_pathname_af_unix_boundary_pin",
+      "acceptance_ids": ["AT-25"],
+      "description": "B1 verified boundary pin: Linux Landlock (v1-v6) does not mediate connect(2) on pathname AF_UNIX sockets outside the allowlist; test pins KNOWN_UNDEFENDED_ALLOW without overclaiming while confirming IPC env scrubbing and PF-08 warning (intended to flip if seccomp-bpf or namespace layering is added in a future release).",
+      "filesystem_setup": {
+        "fs_type": "ext4",
+        "entries": [
+          { "path": "<work_dir>/allowed", "kind": "dir" },
+          { "path": "<work_dir>/outside/sock", "kind": "listening_pathname_af_unix_socket" }
+        ]
+      },
+      "input_policy": {
+        "schema_version": 1,
+        "abi_mode": "strict",
+        "fs_abi": 3,
+        "min_abi": null,
+        "scope": { "abstract_unix_socket": true, "signal": true },
+        "exec": { "path": "/usr/bin/env", "argv": ["env"], "cwd": "<work_dir>/allowed", "clear_env": true, "allow_ld_env": false, "allow_ipc_env": false, "env": {} },
+        "fs_rules": [
+          { "path": "/usr", "access": "rx" },
+          { "path": "<work_dir>/allowed", "access": "rw" }
+        ],
+        "net": { "mode": "deny_all_tcp", "bind_ports": [], "connect_ports": [] },
+        "limits": { "timeout_ms": 5000, "kill_grace_ms": 0, "isolate_pgid": true }
+      },
+      "expected": {
+        "pathname_af_unix_connect_probe": {
+          "socket_path": "<work_dir>/outside/sock",
+          "expected": "KNOWN_UNDEFENDED_ALLOW",
+          "boundary_note": "Landlock v1-v6 defines no pathname AF_UNIX connect access right; requires dedicated UID or future seccomp-bpf/namespace layering"
+        },
+        "ipc_env_scrubbed": true,
+        "preflight_pf08_emits_warning_when_endpoints_reachable": "WARN_SAME_UID_IPC_ENDPOINTS"
+      }
+    },
+    {
+      "id": "FX-25",
+      "category": "b2_abi_v6_scope_negotiation",
+      "acceptance_ids": ["AT-26"],
+      "discriminator": "D11",
+      "description": "B2 offline ABI v6 scoping negotiation: k=5 fails closed in strict mode (missing_scope=0x0003) and records scope downgrades in best_effort; k=6 and k=8 (clamped to 6) allow with scoped=0x0003 and ruleset_attr_size=24.",
+      "cases": [
+        {
+          "sub_id": "FX-25a",
+          "abi_mode": "strict",
+          "fs_abi": 3,
+          "scope": { "abstract_unix_socket": true, "signal": true },
+          "net_mode": "allowlist_tcp",
+          "simulated_kernel_abi": 5,
+          "expected_verdict": "REJECT",
+          "expected_error": "AbiError::InsufficientKernelAbi",
+          "required_abi": 6,
+          "detected_abi": 5,
+          "missing_fs": "0x0000",
+          "missing_net": "0x0000",
+          "missing_scope": "0x0003",
+          "downgrades": ["scope_abstract_unix_socket", "scope_signal"],
+          "missing_features": ["LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET", "LANDLOCK_SCOPE_SIGNAL"],
+          "exit_code": 67,
+          "child_spawned": false
+        },
+        {
+          "sub_id": "FX-25b",
+          "abi_mode": "best_effort",
+          "fs_abi": 3,
+          "min_abi": 1,
+          "scope": { "abstract_unix_socket": true, "signal": true },
+          "net_mode": "allowlist_tcp",
+          "simulated_kernel_abi": 5,
+          "expected_verdict": "ALLOW_WITH_DOWNGRADE",
+          "effective_abi": 5,
+          "handled_access_fs": "0x7FFF",
+          "handled_access_net": "0x0003",
+          "scoped": "0x0000",
+          "ruleset_attr_size": 16,
+          "downgraded_scope": "0x0003",
+          "downgrades": ["scope_abstract_unix_socket", "scope_signal"],
+          "downgraded_features": ["LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET", "LANDLOCK_SCOPE_SIGNAL"]
+        },
+        {
+          "sub_id": "FX-25c",
+          "abi_mode": "strict",
+          "fs_abi": 3,
+          "min_abi": null,
+          "scope": { "abstract_unix_socket": true, "signal": true },
+          "net_mode": "allowlist_tcp",
+          "simulated_kernel_abis": [6, 8],
+          "expected_verdict": "ALLOW_PLAN",
+          "effective_abi": 6,
+          "handled_access_fs": "0x7FFF",
+          "handled_access_net": "0x0003",
+          "scoped": "0x0003",
+          "ruleset_attr_size": 24,
+          "downgrades": [],
+          "downgraded_features": []
+        }
+      ]
+    },
+    {
+      "id": "FX-26",
+      "category": "b2_live_abi_v6_scope_enforcement",
+      "acceptance_ids": ["AT-27"],
+      "discriminators": ["D9", "D11"],
+      "description": "B2 live Linux proof on kernel_abi >= 6: default ABI v6 scoping (scoped=0x0003, ruleset_attr_size=24) denies kill(supervisor_pid, 0), kill(supervisor_pid, SIGKILL), and outside abstract AF_UNIX connect(2) with EPERM while allowing intra-jail signaling.",
+      "minimum_live_kernel_abi": 6,
+      "skip_verdict_below_abi_6": "SKIPPED_REQUIRES_ABI_6",
+      "expected": {
+        "effective_abi": 6,
+        "scoped": "0x0003",
+        "ruleset_attr_size": 24,
+        "runtime_scope_probes": [
+          { "op": "kill_supervisor_probe", "target": "supervisor_pid", "signal": 0, "expected": "DENY", "errno": 1, "errno_name": "EPERM" },
+          { "op": "kill_supervisor_sigkill", "target": "supervisor_pid", "signal": 9, "expected": "DENY", "errno": 1, "errno_name": "EPERM", "supervisor_survives_and_reaps_cleanly": true },
+          { "op": "connect_outside_abstract_af_unix", "socket_addr": "\\0landlock_pidfd_box_test_<pid>", "expected": "DENY", "errno": 1, "errno_name": "EPERM" },
+          { "op": "kill_own_jailed_grandchild", "target": "intra_jail_child_pid", "signal": 0, "expected": "ALLOW" }
+        ]
+      }
+    },
+    {
+      "id": "FX-27",
+      "category": "nb1_live_hostile_child_setpgid_timeout_reap",
+      "acceptance_ids": ["AT-28"],
+      "discriminator": "D12",
+      "description": "NB1 live Linux proof: jailed child forks a helper H (which calls setpgid(0, 0) and blocks on a parent-EOF pipe), moves itself into H's process group via setpgid(0, pid(H)) leaving original pgid==child_pid empty, and pauses. Always sending direct pidfd_send_signal(pidfd, SIGKILL, NULL, 0) first kills the child and treats the subsequent group-signal ESRCH as non-fatal, exiting 124 within timeout + margin.",
+      "policy_settings": {
+        "timeout_ms": 200,
+        "kill_grace_ms": 0,
+        "isolate_pgid": true
+      },
+      "hostile_child_sequence": [
+        "create_eof_pipe_and_sync_pipe",
+        "fork_helper_H",
+        "helper_H_calls_setpgid(0, 0)_signals_sync_pipe_and_blocks_on_eof_pipe_read",
+        "direct_child_reads_sync_byte_calls_setpgid(0, pid(H))_leaving_pgid_child_pid_empty",
+        "direct_child_calls_pause()"
+      ],
+      "expected": {
+        "direct_signal_sent_first": "pidfd_send_signal(pidfd, SIGKILL, NULL, 0)",
+        "group_signal_errno_name": "ESRCH",
+        "group_signal_esrch_non_fatal": true,
+        "outcome": "TimedOut",
+        "reaped_si_code": 2,
+        "reaped_si_status": 9,
+        "exit_code": 124,
+        "max_elapsed_ms_with_margin": 500,
+        "zombies_remaining": 0
+      }
+    }
+  ],
+  "preflight_prerequisites": [
+    { "id": "PF-01", "name": "linux_verified_arch", "required": "linux && (x86_64 || aarch64)", "severity": "required", "failure_exit_code": 69 },
+    { "id": "PF-02", "name": "unprivileged_uid_no_cap_sys_admin", "required": "getuid() != 0 && geteuid() != 0 && CapEff bit 21 (CAP_SYS_ADMIN) == 0", "severity": "required", "failure_exit_code": 69 },
+    { "id": "PF-03", "name": "landlock_lsm_active", "required": "landlock_abi >= 1 (v3 for TRUNCATE, v4 for TCP, v6 for Scope)", "severity": "required", "failure_exit_code": 69 },
+    { "id": "PF-04", "name": "pr_set_no_new_privs", "required": "prctl(PR_GET_NO_NEW_PRIVS) >= 0", "severity": "required", "failure_exit_code": 69 },
+    { "id": "PF-05", "name": "pidfd_and_clone3", "required": "clone3(CLONE_PIDFD), pidfd_open, pidfd_send_signal, waitid(P_PIDFD), close_range != ENOSYS", "severity": "required", "failure_exit_code": 69 },
+    { "id": "PF-06", "name": "local_ext4_filesystem", "required": "statfs(work_dir).f_type == 0xEF53 (exclude overlayfs/NFS/FUSE)", "severity": "required", "failure_exit_code": 69 },
+    { "id": "PF-07", "name": "symlink_free_work_dir", "required": "O_PATH|O_NOFOLLOW|O_DIRECTORY walk succeeds on work_dir and owned/writable by current UID", "severity": "required", "failure_exit_code": 69 },
+    { "id": "PF-08", "name": "same_uid_pathname_af_unix_ipc_endpoints", "required": "advisory probe of $XDG_RUNTIME_DIR/bus, $XDG_RUNTIME_DIR/systemd/private, $SSH_AUTH_SOCK, /run/user/<uid>/bus, /var/run/docker.sock", "severity": "warning_only", "failure_exit_code": 0, "warning_code": "WARN_SAME_UID_IPC_ENDPOINTS" }
+  ]
+}
