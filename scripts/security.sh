@@ -4,7 +4,7 @@ if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )
   shopt -s inherit_errexit
 fi
 
-# Hardened offline security verification gate for landlock-pidfd-box v0.2.0.
+# Hardened offline security verification gate for landlock-pidfd-box v0.2.1.
 
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-2}"
@@ -77,12 +77,28 @@ trap cleanup EXIT
 
 mkdir -p "$WORK_TMP/cwd" "$WORK_TMP/home" "$WORK_TMP/cargo-home"
 
-# Fail closed BEFORE any cargo/rustc call if any physical ancestor carries cargo/toolchain/lint overrides.
-check_no_ancestor_overrides() {
-  local start_dir="$1"
-  local check_lint_cfg="${2:-0}"
+# Fail closed BEFORE any cargo/rustc call if effective ancestors carry cargo/toolchain/lint overrides.
+# Personal $HOME/.cargo/config* and ambient $CARGO_HOME/config* are isolated away by `cd /` plus
+# scratch HOME/CARGO_HOME in run_clean_cmd, so contributors with personal cargo configs keep working.
+check_no_cargo_overrides_in_dir() {
   local d
-  d="$(cd "$start_dir" && pwd -P)"
+  d="$(cd "$1" && pwd -P)"
+  local p
+  for p in \
+    "$d/.cargo/config" \
+    "$d/.cargo/config.toml" \
+    "$d/rust-toolchain" \
+    "$d/rust-toolchain.toml"; do
+    if [ -e "$p" ] || [ -L "$p" ]; then
+      echo "FAIL: forbidden repository cargo/toolchain override detected at $p" >&2
+      exit 1
+    fi
+  done
+}
+
+check_no_ancestor_cargo_overrides() {
+  local d
+  d="$(cd "$1" && pwd -P)"
   while true; do
     local p
     for p in \
@@ -95,18 +111,6 @@ check_no_ancestor_overrides() {
         exit 1
       fi
     done
-    if [ "$check_lint_cfg" = "1" ]; then
-      for p in \
-        "$d/rustfmt.toml" \
-        "$d/.rustfmt.toml" \
-        "$d/clippy.toml" \
-        "$d/.clippy.toml"; do
-        if [ -e "$p" ] || [ -L "$p" ]; then
-          echo "FAIL: forbidden ancestor fmt/clippy override detected at $p" >&2
-          exit 1
-        fi
-      done
-    fi
     if [ "$d" = "/" ]; then
       break
     fi
@@ -114,21 +118,47 @@ check_no_ancestor_overrides() {
   done
 }
 
-check_no_ancestor_overrides "$ROOT_DIR" 1
-check_no_ancestor_overrides "$WORK_TMP/cwd" 0
-if [ -n "$AMBIENT_HOME" ] && [ -d "$AMBIENT_HOME" ]; then
-  check_no_ancestor_overrides "$AMBIENT_HOME" 0
-fi
-if [ -n "$AMBIENT_CARGO_HOME" ] && [ -d "$AMBIENT_CARGO_HOME" ]; then
-  for _ch_cfg in "$AMBIENT_CARGO_HOME/config" "$AMBIENT_CARGO_HOME/config.toml"; do
-    if [ -e "$_ch_cfg" ] || [ -L "$_ch_cfg" ]; then
-      echo "FAIL: forbidden CARGO_HOME config detected at $_ch_cfg" >&2
-      exit 1
+check_no_ancestor_lint_overrides() {
+  local d
+  d="$(cd "$1" && pwd -P)"
+  while true; do
+    local p
+    for p in \
+      "$d/rustfmt.toml" \
+      "$d/.rustfmt.toml" \
+      "$d/clippy.toml" \
+      "$d/.clippy.toml"; do
+      if [ -e "$p" ] || [ -L "$p" ]; then
+        echo "FAIL: forbidden ancestor fmt/clippy override detected at $p" >&2
+        exit 1
+      fi
+    done
+    if [ "$d" = "/" ]; then
+      break
+    fi
+    d="$(dirname "$d")"
+  done
+}
+
+check_no_cargo_overrides_in_dir "$ROOT_DIR"
+check_no_ancestor_lint_overrides "$ROOT_DIR"
+check_no_ancestor_cargo_overrides "$WORK_TMP/cwd"
+check_no_ancestor_cargo_overrides "/"
+
+if [ -n "$AMBIENT_HOME" ]; then
+  for _ignored_cfg in "$AMBIENT_HOME/.cargo/config" "$AMBIENT_HOME/.cargo/config.toml"; do
+    if [ -e "$_ignored_cfg" ] || [ -L "$_ignored_cfg" ]; then
+      echo "  note: ignoring ambient cargo config at $_ignored_cfg (isolated via cd / and scratch HOME/CARGO_HOME)"
     fi
   done
-  check_no_ancestor_overrides "$AMBIENT_CARGO_HOME" 0
 fi
-check_no_ancestor_overrides "/" 0
+if [ -n "$AMBIENT_CARGO_HOME" ] && [ "$AMBIENT_CARGO_HOME" != "${AMBIENT_HOME}/.cargo" ]; then
+  for _ignored_cfg in "$AMBIENT_CARGO_HOME/config" "$AMBIENT_CARGO_HOME/config.toml"; do
+    if [ -e "$_ignored_cfg" ] || [ -L "$_ignored_cfg" ]; then
+      echo "  note: ignoring ambient CARGO_HOME config at $_ignored_cfg (isolated via cd / and scratch HOME/CARGO_HOME)"
+    fi
+  done
+fi
 
 if [ -z "$TARGET_DIR" ]; then
   if [ "${#WORK_TMP}" -gt 55 ]; then
@@ -144,13 +174,18 @@ else
 fi
 mkdir -p "$TARGET_DIR" "$AUDIT_WORK_DIR"
 if [ -n "$SHORT_TARGET_TMP" ]; then
-  check_no_ancestor_overrides "$SHORT_TARGET_TMP" 0
+  check_no_ancestor_cargo_overrides "$SHORT_TARGET_TMP"
 fi
-check_no_ancestor_overrides "$TARGET_DIR" 0
+check_no_ancestor_cargo_overrides "$TARGET_DIR"
 
 if [ -e "$ROOT_DIR/build.rs" ] || [ -L "$ROOT_DIR/build.rs" ]; then
   echo "FAIL: forbidden repository override file present: build.rs" >&2
   exit 1
+fi
+
+if [ "${LPB_SELFTEST_EARLY_EXIT:-0}" = "1" ]; then
+  echo "FAIL: LPB_SELFTEST_EARLY_EXIT=1 stopped before toolchain execution" >&2
+  exit 99
 fi
 
 # Run every cargo/rustc invocation from root-owned '/' under scrubbed env -i.

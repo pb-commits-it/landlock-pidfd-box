@@ -168,6 +168,29 @@ fn validate_svg_xss_safe_rejects_tampered_tags_attrs_schemes_entities_and_bidi()
 }
 
 #[test]
+fn validate_svg_xss_safe_rejects_backslash_escapes_in_attribute_values() {
+    let bad_css_escape_svgs = [
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><rect fill="u\72l(\2f\2f evil.example/p.svg#g)"/></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><rect stroke="ur\l(https\3a \2f\2f evil.example/x.svg#p)"/></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><rect fill="u\rl(p.svg#g)"/></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" aria-label="backslash\in\attr"></svg>"#,
+    ];
+    for (idx, bad) in bad_css_escape_svgs.iter().enumerate() {
+        assert!(
+            matches!(
+                validate_svg_xss_safe(bad),
+                Err(SvgError::ForbiddenConstruct(_))
+            ),
+            "SVG with backslash in attribute value {idx} must fail closed: {bad}"
+        );
+    }
+
+    // Backslashes in text content (never CSS-parsed as attribute values) remain allowed.
+    let ok_text_bs = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text x="10" y="20">a\b</text></svg>"#;
+    assert!(validate_svg_xss_safe(ok_text_bs).is_ok());
+}
+
+#[test]
 fn svg_row_cap_renders_visible_overflow_banner_and_byte_cap_fails_closed() {
     let mut base_c = policy::compile(&sample_spec()).unwrap();
     let cand_c = policy::compile(&sample_spec()).unwrap();

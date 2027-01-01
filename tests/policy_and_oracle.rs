@@ -1305,9 +1305,12 @@ fn release_metadata_and_portability_hygiene() {
 
 #[test]
 fn verify_and_security_scripts_reject_ancestor_cargo_config_and_toolchain_files() {
+    use std::fs::File;
+    use std::io::Write as _;
     use std::os::unix::fs::{symlink, PermissionsExt};
     use std::path::PathBuf;
-    use std::process::Command;
+    use std::process::{Command, ExitStatus, Stdio};
+    use std::time::{Duration, Instant};
 
     struct CleanupDir(PathBuf);
     impl Drop for CleanupDir {
@@ -1316,13 +1319,109 @@ fn verify_and_security_scripts_reject_ancestor_cargo_config_and_toolchain_files(
         }
     }
 
+    fn run_script_with_timeout(
+        cmd: &mut Command,
+        stdout_path: &Path,
+        stderr_path: &Path,
+        timeout: Duration,
+    ) -> (ExitStatus, String, String) {
+        let out_f = File::create(stdout_path).unwrap();
+        let err_f = File::create(stderr_path).unwrap();
+        let mut child = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(out_f))
+            .stderr(Stdio::from(err_f))
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            if let Some(st) = child.try_wait().unwrap() {
+                break st;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                let out_s = fs::read_to_string(stdout_path).unwrap_or_default();
+                let err_s = fs::read_to_string(stderr_path).unwrap_or_default();
+                panic!(
+                    "verification script exceeded {:?} timeout (possible recursion regression)\nstdout:\n{out_s}\nstderr:\n{err_s}",
+                    timeout
+                );
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let out_s = fs::read_to_string(stdout_path).unwrap_or_default();
+        let err_s = fs::read_to_string(stderr_path).unwrap_or_default();
+        (status, out_s, err_s)
+    }
+
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let target_base = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("target"));
-    let scratch_root = target_base.join(format!("script_override_guard_{}", std::process::id()));
+
+    // Static invariant (runs regardless of host Python version): both scripts must execute every
+    // cargo/rustc invocation inside run_clean_cmd from root-owned '/' with scratch HOME/CARGO_HOME.
+    for script_rel in ["scripts/verify.sh", "scripts/security.sh"] {
+        let body = fs::read_to_string(root.join(script_rel)).unwrap();
+        let fn_start = body
+            .find("run_clean_cmd() {")
+            .unwrap_or_else(|| panic!("{script_rel} missing run_clean_cmd() definition"));
+        let rest = &body[fn_start..];
+        let fn_end = rest
+            .find("\n}\n")
+            .unwrap_or_else(|| panic!("{script_rel} unterminated run_clean_cmd() block"));
+        let fn_body = &rest[..fn_end];
+        let cd_pos = fn_body.find("cd / || exit 1").unwrap_or_else(|| {
+            panic!("{script_rel} run_clean_cmd must seal CWD with `cd / || exit 1`")
+        });
+        let env_pos = fn_body.find("exec env -i").unwrap_or_else(|| {
+            panic!("{script_rel} run_clean_cmd must scrub env via `exec env -i`")
+        });
+        assert!(
+            cd_pos < env_pos,
+            "{script_rel} run_clean_cmd must run `cd /` before `exec env -i`"
+        );
+        assert!(
+            fn_body.contains("HOME=\"$WORK_TMP/home\""),
+            "{script_rel} run_clean_cmd must isolate HOME to scratch dir"
+        );
+        assert!(
+            fn_body.contains("CARGO_HOME=\"$WORK_TMP/cargo-home\""),
+            "{script_rel} run_clean_cmd must isolate CARGO_HOME to scratch dir"
+        );
+    }
+
+    // Dynamic script checks invoke verify.sh/security.sh, which require Python >= 3.11 (tomllib).
+    // Gracefully skip on older distributions (e.g. Ubuntu 22.04 / RHEL 9) so plain `cargo test` stays green.
+    let py_ok = Command::new("python3")
+        .args([
+            "-I",
+            "-B",
+            "-c",
+            "import sys, tomllib; sys.exit(0 if sys.version_info >= (3, 11) else 1)",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !py_ok {
+        let _ = std::io::stderr().write_all(
+            b"SKIPPED_REQUIRES_PYTHON_3_11 (python3 >= 3.11 with stdlib tomllib not found on PATH)\n",
+        );
+        return;
+    }
+
+    let scratch_root =
+        std::env::temp_dir().join(format!("lpb_script_override_guard_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch_root);
     let _guard = CleanupDir(scratch_root.clone());
     fs::create_dir_all(&scratch_root).unwrap();
+
+    let scratch_home = scratch_root.join("clean_home");
+    fs::create_dir_all(&scratch_home).unwrap();
+    let stdout_log = scratch_root.join("child.stdout");
+    let stderr_log = scratch_root.join("child.stderr");
+    let timeout = Duration::from_secs(15);
 
     // Planted sentinel executable: if any cargo runner/wrapper ever fires, it creates a marker file.
     let sentinel_marker = scratch_root.join("SENTINEL_EXECUTED");
@@ -1365,10 +1464,37 @@ fn verify_and_security_scripts_reject_ancestor_cargo_config_and_toolchain_files(
     )
     .unwrap();
 
-    // Case 4: Planted CARGO_HOME/config.toml.
+    // Case 4: Planted rustfmt.toml in an ancestor of a copied checkout root.
+    let case_fmt_parent = scratch_root.join("case_fmt");
+    let case_fmt_scripts = case_fmt_parent.join("repo/scripts");
+    fs::create_dir_all(&case_fmt_scripts).unwrap();
+    fs::write(case_fmt_parent.join("rustfmt.toml"), "max_width = 80\n").unwrap();
+
+    // Case 5: Planted .cargo/config.toml inside a copied checkout root itself.
+    let case_repo_cfg_root = scratch_root.join("case_repo_cfg/repo");
+    let case_repo_cfg_scripts = case_repo_cfg_root.join("scripts");
+    fs::create_dir_all(case_repo_cfg_root.join(".cargo")).unwrap();
+    fs::create_dir_all(&case_repo_cfg_scripts).unwrap();
+    fs::write(
+        case_repo_cfg_root.join(".cargo/config.toml"),
+        format!("[build]\nrustc-wrapper = \"{}\"\n", sentinel_bin.display()),
+    )
+    .unwrap();
+
+    // Case 6 & 7: Clean TMPDIR + contributor personal $HOME/.cargo/config.toml and ambient
+    // $CARGO_HOME/config.toml (both outside and inside $HOME) must NOT be refused.
     let case_clean_tmp = scratch_root.join("case_clean_tmp");
-    let case_ch = scratch_root.join("case_cargo_home");
     fs::create_dir_all(&case_clean_tmp).unwrap();
+
+    let case_personal_home = scratch_root.join("case_personal_home");
+    fs::create_dir_all(case_personal_home.join(".cargo")).unwrap();
+    fs::write(
+        case_personal_home.join(".cargo/config.toml"),
+        "[net]\ngit-fetch-with-cli = true\n",
+    )
+    .unwrap();
+
+    let case_ch = scratch_root.join("case_cargo_home");
     fs::create_dir_all(&case_ch).unwrap();
     fs::write(
         case_ch.join("config.toml"),
@@ -1376,24 +1502,38 @@ fn verify_and_security_scripts_reject_ancestor_cargo_config_and_toolchain_files(
     )
     .unwrap();
 
+    let case_home_inside = scratch_root.join("case_home_inside");
+    let case_home_inside_scripts = case_home_inside.join("checkout/scripts");
+    fs::create_dir_all(case_home_inside.join(".cargo")).unwrap();
+    fs::create_dir_all(&case_home_inside_scripts).unwrap();
+    fs::write(
+        case_home_inside.join(".cargo/config.toml"),
+        "[net]\ngit-fetch-with-cli = true\n",
+    )
+    .unwrap();
+
     for script_rel in ["scripts/verify.sh", "scripts/security.sh"] {
         let script = root.join(script_rel);
+        let script_name = script.file_name().unwrap();
+
         for (label, tmp_dir) in [
             ("cargo_config_toml", &case_cfg),
             ("rust_toolchain_toml", &case_tc),
             ("dangling_cargo_symlink", &case_sym),
         ] {
-            let out = Command::new("/bin/bash")
-                .arg(&script)
+            let mut cmd = Command::new("/bin/bash");
+            cmd.arg(&script)
+                .env("HOME", &scratch_home)
                 .env("TMPDIR", tmp_dir)
+                .env("LPB_SELFTEST_EARLY_EXIT", "1")
                 .env_remove("CARGO_TARGET_DIR")
-                .env_remove("CARGO_HOME")
-                .output()
-                .unwrap();
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            assert!(
-                !out.status.success(),
-                "{script_rel} must fail closed on planted {label} in TMPDIR"
+                .env_remove("CARGO_HOME");
+            let (status, _stdout, stderr) =
+                run_script_with_timeout(&mut cmd, &stdout_log, &stderr_log, timeout);
+            assert_eq!(
+                status.code(),
+                Some(1),
+                "{script_rel} must fail closed (exit 1) on planted {label} in TMPDIR; stderr: {stderr}"
             );
             assert!(
                 stderr.contains("FAIL: forbidden ancestor"),
@@ -1401,21 +1541,95 @@ fn verify_and_security_scripts_reject_ancestor_cargo_config_and_toolchain_files(
             );
         }
 
-        let out_ch = Command::new("/bin/bash")
-            .arg(&script)
+        // Ancestor rustfmt.toml above repo root must still fail closed.
+        let fmt_script = case_fmt_scripts.join(script_name);
+        fs::copy(&script, &fmt_script).unwrap();
+        let mut cmd_fmt = Command::new("/bin/bash");
+        cmd_fmt
+            .arg(&fmt_script)
+            .env("HOME", &scratch_home)
             .env("TMPDIR", &case_clean_tmp)
-            .env("CARGO_HOME", &case_ch)
+            .env("LPB_SELFTEST_EARLY_EXIT", "1")
             .env_remove("CARGO_TARGET_DIR")
-            .output()
-            .unwrap();
-        let stderr_ch = String::from_utf8_lossy(&out_ch.stderr);
-        assert!(
-            !out_ch.status.success(),
-            "{script_rel} must fail closed on planted CARGO_HOME/config.toml"
+            .env_remove("CARGO_HOME");
+        let (st_fmt, _out_fmt, err_fmt) =
+            run_script_with_timeout(&mut cmd_fmt, &stdout_log, &stderr_log, timeout);
+        assert_eq!(
+            st_fmt.code(),
+            Some(1),
+            "{script_rel} must fail closed on repo-ancestor rustfmt.toml; stderr: {err_fmt}"
         );
         assert!(
-            stderr_ch.contains("FAIL: forbidden CARGO_HOME config"),
-            "{script_rel} (cargo_home) unexpected stderr: {stderr_ch}"
+            err_fmt.contains("FAIL: forbidden ancestor fmt/clippy override"),
+            "{script_rel} (ancestor rustfmt.toml) unexpected stderr: {err_fmt}"
+        );
+
+        // Repo-root .cargo/config.toml must still fail closed.
+        let repo_cfg_script = case_repo_cfg_scripts.join(script_name);
+        fs::copy(&script, &repo_cfg_script).unwrap();
+        let mut cmd_rcfg = Command::new("/bin/bash");
+        cmd_rcfg
+            .arg(&repo_cfg_script)
+            .env("HOME", &scratch_home)
+            .env("TMPDIR", &case_clean_tmp)
+            .env("LPB_SELFTEST_EARLY_EXIT", "1")
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("CARGO_HOME");
+        let (st_rcfg, _out_rcfg, err_rcfg) =
+            run_script_with_timeout(&mut cmd_rcfg, &stdout_log, &stderr_log, timeout);
+        assert_eq!(
+            st_rcfg.code(),
+            Some(1),
+            "{script_rel} must fail closed on repo-root .cargo/config.toml; stderr: {err_rcfg}"
+        );
+        assert!(
+            err_rcfg.contains("FAIL: forbidden repository cargo/toolchain override"),
+            "{script_rel} (repo-root .cargo/config.toml) unexpected stderr: {err_rcfg}"
+        );
+
+        // Personal $HOME/.cargo/config.toml and ambient $CARGO_HOME/config.toml (checkout outside $HOME)
+        // must pass preflight guards and stop cleanly at LPB_SELFTEST_EARLY_EXIT=1 (exit 99).
+        let mut cmd_pers = Command::new("/bin/bash");
+        cmd_pers
+            .arg(&script)
+            .env("HOME", &case_personal_home)
+            .env("CARGO_HOME", &case_ch)
+            .env("TMPDIR", &case_clean_tmp)
+            .env("LPB_SELFTEST_EARLY_EXIT", "1")
+            .env_remove("CARGO_TARGET_DIR");
+        let (st_pers, _out_pers, err_pers) =
+            run_script_with_timeout(&mut cmd_pers, &stdout_log, &stderr_log, timeout);
+        assert_eq!(
+            st_pers.code(),
+            Some(99),
+            "{script_rel} must not refuse personal HOME/.cargo/config.toml or ambient CARGO_HOME/config.toml; stderr: {err_pers}"
+        );
+        assert!(
+            err_pers.contains("LPB_SELFTEST_EARLY_EXIT=1") && !err_pers.contains("FAIL: forbidden"),
+            "{script_rel} (personal cargo config) unexpected stderr: {err_pers}"
+        );
+
+        // Checkout INSIDE $HOME with $HOME/.cargo/config.toml must also pass preflight guards (exit 99).
+        let inside_script = case_home_inside_scripts.join(script_name);
+        fs::copy(&script, &inside_script).unwrap();
+        let mut cmd_in = Command::new("/bin/bash");
+        cmd_in
+            .arg(&inside_script)
+            .env("HOME", &case_home_inside)
+            .env("TMPDIR", &case_clean_tmp)
+            .env("LPB_SELFTEST_EARLY_EXIT", "1")
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("CARGO_HOME");
+        let (st_in, _out_in, err_in) =
+            run_script_with_timeout(&mut cmd_in, &stdout_log, &stderr_log, timeout);
+        assert_eq!(
+            st_in.code(),
+            Some(99),
+            "{script_rel} must not trip on $HOME/.cargo/config.toml for checkouts inside $HOME; stderr: {err_in}"
+        );
+        assert!(
+            err_in.contains("LPB_SELFTEST_EARLY_EXIT=1") && !err_in.contains("FAIL: forbidden"),
+            "{script_rel} (checkout inside HOME) unexpected stderr: {err_in}"
         );
     }
 

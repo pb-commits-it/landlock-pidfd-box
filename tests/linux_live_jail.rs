@@ -1022,7 +1022,9 @@ fn live_hostile_child_setpgid_timeout_reap() {
         return;
     }
     let wd = TempWorkDir::new("hostile_pgid");
-    let script = r#"
+    let ready_file = wd.path.join("setpgid.ready");
+    let script = format!(
+        r#"
 import os, signal
 
 eof_r, eof_w = os.pipe()
@@ -1045,10 +1047,15 @@ os.close(sync_r)
 assert tok == b"1"
 # Hostile move: leave original pgid == child_pid completely empty!
 os.setpgid(0, hpid)
+with open({ready:?}, "wb") as f:
+    f.write(b"1")
+os.write(1, b"SETPGID_READY\n")
 # Safety alarm prevents infinite CI hang if a broken mutant misses SIGKILL.
-signal.alarm(2)
+signal.alarm(3)
 signal.pause()
-"#;
+"#,
+        ready = ready_file.to_str().unwrap()
+    );
     let spec = py_policy(
         &wd.str(),
         vec![
@@ -1061,7 +1068,7 @@ signal.pause()
                 access: AccessPreset::Rw,
             },
         ],
-        script,
+        &script,
         ScopeSpec::default(),
         NetSpec {
             mode: NetMode::Unrestricted,
@@ -1069,7 +1076,7 @@ signal.pause()
             connect_ports: vec![],
         },
         LimitsSpec {
-            timeout_ms: 200,
+            timeout_ms: 800,
             kill_grace_ms: 0,
             isolate_pgid: true,
             ..LimitsSpec::default()
@@ -1081,6 +1088,10 @@ signal.pause()
     let summary = run_jailed(&compiled).unwrap();
     let elapsed_ms = t0.elapsed().as_millis();
 
+    assert!(
+        ready_file.exists() && String::from_utf8_lossy(&summary.stdout).contains("SETPGID_READY"),
+        "child must complete os.setpgid(0, hpid) before timeout fires (elapsed={elapsed_ms} ms)"
+    );
     assert_eq!(summary.exit_code, 124);
     assert_eq!(
         summary.outcome,
@@ -1091,7 +1102,7 @@ signal.pause()
         "direct SIGKILL via pidfd must kill hostile setpgid child (not safety SIGALRM=14)"
     );
     assert!(
-        elapsed_ms <= 500,
+        elapsed_ms <= 2000,
         "hostile setpgid child must be reaped within timeout + margin (got {elapsed_ms} ms)"
     );
     assert!(
@@ -1588,7 +1599,9 @@ mod live_discriminators {
             return;
         }
         let wd = TempWorkDir::new("mut_direct_sig");
-        let script = r#"
+        let ready_file = wd.path.join("setpgid.ready");
+        let script = format!(
+            r#"
 import os, signal
 eof_r, eof_w = os.pipe()
 sync_r, sync_w = os.pipe()
@@ -1606,9 +1619,14 @@ os.close(sync_w)
 assert os.read(sync_r, 1) == b"1"
 os.close(sync_r)
 os.setpgid(0, hpid)
-signal.alarm(1)
+with open({ready:?}, "wb") as f:
+    f.write(b"1")
+os.write(1, b"SETPGID_READY\n")
+signal.alarm(2)
 signal.pause()
-"#;
+"#,
+            ready = ready_file.to_str().unwrap()
+        );
         let spec = py_policy(
             &wd.str(),
             vec![
@@ -1621,7 +1639,7 @@ signal.pause()
                     access: AccessPreset::Rw,
                 },
             ],
-            script,
+            &script,
             ScopeSpec::default(),
             NetSpec {
                 mode: NetMode::Unrestricted,
@@ -1629,7 +1647,7 @@ signal.pause()
                 connect_ports: vec![],
             },
             LimitsSpec {
-                timeout_ms: 200,
+                timeout_ms: 1000,
                 kill_grace_ms: 0,
                 isolate_pgid: true,
                 ..LimitsSpec::default()
@@ -1647,10 +1665,15 @@ signal.pause()
         )
         .unwrap();
         let elapsed_ms = t0.elapsed().as_millis();
-        // Without direct pidfd_send_signal, group SIGKILL gets ESRCH and child survives until alarm(1) -> SIGALRM (14)!
+        // Verify child completed os.setpgid(0, hpid) before the 1000ms timeout fired.
         assert!(
-            elapsed_ms >= 800,
-            "drop_direct_pidfd_signal mutant should miss SIGKILL at 200ms and block until alarm(1) (got {elapsed_ms} ms)"
+            ready_file.exists() && String::from_utf8_lossy(&sum.stdout).contains("SETPGID_READY"),
+            "child must complete os.setpgid(0, hpid) before timeout fires (elapsed={elapsed_ms} ms)"
+        );
+        // Without direct pidfd_send_signal, group SIGKILL gets ESRCH and child survives until alarm(2) -> SIGALRM (14)!
+        assert!(
+            elapsed_ms >= 1800,
+            "drop_direct_pidfd_signal mutant should miss SIGKILL at 1000ms and block until alarm(2) (got {elapsed_ms} ms)"
         );
         assert_eq!(
             sum.outcome,

@@ -220,6 +220,11 @@ fn check_attr_scheme(attr_name: &str, attr_val: &str) -> Result<(), SvgError> {
     if attr_name == "xmlns" && attr_val == SVG_XMLNS {
         return Ok(());
     }
+    if attr_val.contains('\\') {
+        return Err(SvgError::ForbiddenConstruct(
+            "backslash escape in attribute value",
+        ));
+    }
     let low = attr_val.to_ascii_lowercase();
     for scheme in [
         "javascript:",
@@ -238,9 +243,10 @@ fn check_attr_scheme(attr_name: &str, attr_val: &str) -> Result<(), SvgError> {
 }
 
 /// Validates an SVG document strictly against the allowlisted element/attribute policy,
-/// rejecting active event handlers, forbidden URI schemes, CDATA/PI/DOCTYPE, `<script>`,
-/// `<foreignObject>`, raw hazardous Unicode scalars, ALL numeric `&#` entities, and any
-/// entity outside the 5 XML predefined entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`).
+/// rejecting active event handlers, forbidden URI schemes, backslash escapes inside attribute
+/// values, CDATA/PI/DOCTYPE, `<script>`, `<foreignObject>`, raw hazardous Unicode scalars,
+/// ALL numeric `&#` entities, and any entity outside the 5 XML predefined entities
+/// (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`).
 pub fn validate_svg_xss_safe(svg: &str) -> Result<(), SvgError> {
     validate_svg_xss_safe_inner(svg, false)
 }
