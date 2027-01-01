@@ -24,7 +24,6 @@ unsafe extern "C" {
     fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
     fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
     fn poll(fds: *mut PollFd, nfds: c_ulong, timeout: c_int) -> c_int;
-    fn waitid(idtype: c_uint, id: c_uint, infop: *mut SigInfo, options: c_int) -> c_int;
     fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
     fn kill(pid: c_int, sig: c_int) -> c_int;
     fn prctl(option: c_int, ...) -> c_int;
@@ -64,14 +63,13 @@ fn own_fd(fd: c_int) -> Result<OwnedFd, i32> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-pub fn probe_landlock_abi() -> Result<u32, i32> {
-    let f = LANDLOCK_CREATE_RULESET_VERSION as c_ulong;
-    // SAFETY: Version probe passes NULL attr and size 0 per Landlock UAPI.
-    match ok_long(unsafe { syscall(SYS_LANDLOCK_CREATE_RULESET, null::<c_void>(), 0usize, f) }) {
-        Ok(v) => Ok(v as u32),
-        Err(e) if e == ENOSYS || e == EOPNOTSUPP => Ok(0),
-        Err(e) => Err(e),
-    }
+pub use crate::sys::{probe_landlock_abi, probe_landlock_errata};
+
+pub(crate) fn landlock_ruleset_query(flag: u32) -> Result<u32, i32> {
+    let f = flag as c_ulong;
+    // SAFETY: Query flag passes NULL attr and size 0 per Landlock UAPI.
+    ok_long(unsafe { syscall(SYS_LANDLOCK_CREATE_RULESET, null::<c_void>(), 0usize, f) })
+        .map(|v| v as u32)
 }
 
 pub(crate) fn landlock_create_ruleset(a: &LandlockRulesetAttr, sz: usize) -> Result<OwnedFd, i32> {
@@ -174,16 +172,18 @@ pub(crate) fn kill_pid_raw(pid: i32, sig: i32) -> Result<(), i32> {
     kill_checked(pid, false, sig)
 }
 
-pub(crate) fn waitid_pidfd_raw(pidfd: RawFd) -> Result<SigInfo, i32> {
-    let mut info = SigInfo::default();
-    // SAFETY: `info` is a 128-byte aligned `SigInfo` matching Linux `siginfo_t`.
-    while unsafe { waitid(P_PIDFD, pidfd as c_uint, &mut info, WEXITED) } != 0 {
+pub(crate) fn waitid_pidfd_raw(pidfd: RawFd) -> Result<(SigInfo, RUsage), i32> {
+    let (mut info, mut ru) = (SigInfo::default(), RUsage::default());
+    let (t, id, o) = (P_PIDFD as c_ulong, pidfd as c_ulong, WEXITED as c_long);
+    let (ip, rp) = (&mut info as *mut SigInfo, &mut ru as *mut RUsage);
+    // SAFETY: 5-arg `waitid` writes UAPI-verified 128-byte `SigInfo` and 144-byte `RUsage`.
+    while unsafe { syscall(SYS_WAITID, t, id, ip, o, rp) } < 0 {
         let e = errno_now();
         if e != EINTR {
             return Err(e);
         }
     }
-    Ok(info)
+    Ok((info, ru))
 }
 
 pub(crate) fn check_sigchld_ok() -> Result<(), i32> {
@@ -393,7 +393,7 @@ pub(crate) fn spawn_jailed_with_signalfd(
     let guard = SignalMaskGuard { orig };
     let supervise_mask = orig.union_with(sm);
     let spawned = spawn_via_clone3_or_fallback(p, allow_enosys_fallback);
-    // SAFETY: Keeps SIGINT/SIGTERM/SIGHUP blocked for signalfd while restoring other signals (F4).
+    // SAFETY: Keeps SIGINT/SIGTERM/SIGHUP blocked for signalfd while restoring other signals.
     let _ = unsafe { pthread_sigmask(SIG_SETMASK, &supervise_mask, null_mut()) };
     let (pid, pidfd) = spawned?;
     Ok((pid, pidfd, sfd, guard))

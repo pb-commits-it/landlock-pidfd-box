@@ -17,8 +17,15 @@ pub const SYS_LANDLOCK_CREATE_RULESET: i64 = 444;
 pub const SYS_LANDLOCK_ADD_RULE: i64 = 445;
 pub const SYS_LANDLOCK_RESTRICT_SELF: i64 = 446;
 
+// Architecture-specific Linux waitid syscall number (5-arg waitid with rusage).
+#[cfg(target_arch = "x86_64")]
+pub const SYS_WAITID: i64 = 247;
+#[cfg(target_arch = "aarch64")]
+pub const SYS_WAITID: i64 = 95;
+
 // Landlock UAPI constants.
 pub const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1;
+pub const LANDLOCK_CREATE_RULESET_ERRATA: u32 = 2;
 pub const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
 pub const LANDLOCK_RULE_NET_PORT: u32 = 2;
 
@@ -31,6 +38,7 @@ pub const P_PIDFD: u32 = 3;
 pub const WEXITED: i32 = 4;
 pub const CLD_EXITED: i32 = 1;
 pub const CLD_KILLED: i32 = 2;
+pub const CLD_DUMPED: i32 = 3;
 pub const CLOSE_RANGE_CLOEXEC: u32 = 4;
 
 // Errno values.
@@ -55,6 +63,7 @@ pub const SIGPIPE: i32 = 13;
 pub const SIGTERM: i32 = 15;
 pub const SIGCHLD: i32 = 17;
 pub const SIGSTOP: i32 = 19;
+pub const SIGXCPU: i32 = 24;
 pub const SIG_DFL: usize = 0;
 pub const SIG_IGN: usize = 1;
 pub const SA_NOCLDWAIT: i32 = 0x2;
@@ -241,6 +250,34 @@ impl Default for SigAction {
 }
 
 #[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TimeVal {
+    pub tv_sec: i64,
+    pub tv_usec: i64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RUsage {
+    pub ru_utime: TimeVal,
+    pub ru_stime: TimeVal,
+    pub ru_maxrss: i64,
+    pub ru_ixrss: i64,
+    pub ru_idrss: i64,
+    pub ru_isrss: i64,
+    pub ru_minflt: i64,
+    pub ru_majflt: i64,
+    pub ru_nswap: i64,
+    pub ru_inblock: i64,
+    pub ru_oublock: i64,
+    pub ru_msgsnd: i64,
+    pub ru_msgrcv: i64,
+    pub ru_nsignals: i64,
+    pub ru_nvcsw: i64,
+    pub ru_nivcsw: i64,
+}
+
+#[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StatFsBuf {
     pub f_type: i64,
@@ -278,7 +315,7 @@ pub(crate) struct ChildExecParams {
     pub omit_close_range: bool,
 }
 
-// Compile-time UAPI binary layout assertions (AT-15 / FX-19 / D4).
+// Compile-time UAPI binary layout assertions.
 const _: () = {
     assert!(size_of::<LandlockRulesetAttr>() == 24);
     assert!(align_of::<LandlockRulesetAttr>() == 8);
@@ -317,4 +354,21 @@ const _: () = {
     assert!(offset_of!(SigAction, sa_handler) == 0);
     assert!(offset_of!(SigAction, sa_mask) == 8);
     assert!(offset_of!(SigAction, sa_flags) == 136);
+
+    assert!(size_of::<TimeVal>() == 16);
+    assert!(align_of::<TimeVal>() == 8);
+    assert!(offset_of!(TimeVal, tv_sec) == 0);
+    assert!(offset_of!(TimeVal, tv_usec) == 8);
+
+    assert!(size_of::<RUsage>() == 144);
+    assert!(align_of::<RUsage>() == 8);
+    assert!(offset_of!(RUsage, ru_utime) == 0);
+    assert!(offset_of!(RUsage, ru_stime) == 16);
+    assert!(offset_of!(RUsage, ru_maxrss) == 32);
+    assert!(offset_of!(RUsage, ru_minflt) == 64);
+    assert!(offset_of!(RUsage, ru_majflt) == 72);
+    assert!(offset_of!(RUsage, ru_inblock) == 88);
+    assert!(offset_of!(RUsage, ru_oublock) == 96);
+    assert!(offset_of!(RUsage, ru_nvcsw) == 128);
+    assert!(offset_of!(RUsage, ru_nivcsw) == 136);
 };

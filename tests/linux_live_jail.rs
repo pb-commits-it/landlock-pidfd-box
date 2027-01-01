@@ -56,7 +56,7 @@ fn box_bin() -> &'static str {
     env!("CARGO_BIN_EXE_landlock-pidfd-box")
 }
 
-/// F3: Cleanly gate live ABI-4 / ABI-6 tests on older kernels while running 100% on ABI >= 6.
+/// Cleanly gate live ABI-4 / ABI-6 tests on older kernels while running 100% on ABI >= 6.
 fn require_live_abi(min_abi: u32) -> bool {
     let k = probe_landlock_abi().unwrap_or(0);
     if k < min_abi {
@@ -146,19 +146,19 @@ fn preflight_live_pf01_through_pf08() {
 }
 
 #[test]
-fn at16_fx02_fx03_live_symlink_pin_and_safe_char_devices() {
-    let wd = TempWorkDir::new("at16");
+fn live_symlink_pin_and_safe_char_devices() {
+    let wd = TempWorkDir::new("symlink_pin");
     let allowed = wd.path.join("allowed");
     let outside = wd.path.join("outside");
     fs::create_dir_all(&allowed).unwrap();
     fs::create_dir_all(&outside).unwrap();
     fs::write(outside.join("secret.txt"), "topsecret").unwrap();
 
-    // FX-02: trailing symlink allowed/escape_link -> outside.
+    // Trailing symlink allowed/escape_link -> outside.
     let escape_link = allowed.join("escape_link");
     symlink(&outside, &escape_link).unwrap();
 
-    // FX-03: intermediate symlink sub -> outside.
+    // Intermediate symlink sub -> outside.
     let sub_link = wd.path.join("sub");
     symlink(&outside, &sub_link).unwrap();
 
@@ -189,7 +189,7 @@ fn at16_fx02_fx03_live_symlink_pin_and_safe_char_devices() {
         "unexpected intermediate error: {err_inter:?}"
     );
 
-    // Safe virtual char device /dev/null -> PinnedKind::SafeCharDevice (with F6 st_rdev 1:3 check).
+    // Safe virtual char device /dev/null -> PinnedKind::SafeCharDevice (with st_rdev 1:3 check).
     let (null_fd, null_kind) = pin_path_no_symlinks(&sys, "/dev/null").unwrap();
     assert_eq!(null_kind, PinnedKind::SafeCharDevice);
     sys.close_fd(null_fd);
@@ -199,7 +199,7 @@ fn at16_fx02_fx03_live_symlink_pin_and_safe_char_devices() {
     assert!(matches!(err_fifo, PinError::UnsupportedFileType { .. }));
 
     // CLI black-box exec returns exit 66 on trailing symlink without spawning child.
-    let spec_file = wd.path.join("fx02.json");
+    let spec_file = wd.path.join("symlink_pin.json");
     let spec = PolicySpec {
         schema_version: 1,
         abi_mode: AbiMode::Strict,
@@ -245,11 +245,11 @@ fn at16_fx02_fx03_live_symlink_pin_and_safe_char_devices() {
 }
 
 #[test]
-fn at17_fx04_live_landlock_fs_truncate_and_wx() {
+fn live_landlock_fs_truncate_and_wx() {
     if !require_live_abi(6) {
         return;
     }
-    let wd = TempWorkDir::new("at17");
+    let wd = TempWorkDir::new("fs_truncate_wx");
     let allowed = wd.path.join("allowed");
     let outside = wd.path.join("outside");
     fs::create_dir_all(&allowed).unwrap();
@@ -298,7 +298,7 @@ for p in [os.path.join(allowed, "..", "outside", "secret.txt"), "/etc/passwd"]:
     except OSError as e:
         assert e.errno == errno.EACCES, f"{{p}} errno {{e.errno}}"
 
-# 4. B3: truncate(outside/victim.txt, 0) -> EACCES (13)
+# 4. truncate(outside/victim.txt, 0) -> EACCES (13)
 try:
     os.truncate(victim, 0)
     sys.exit(13)
@@ -316,7 +316,7 @@ try:
 except OSError as e:
     assert e.errno == errno.EACCES, f"execve errno {{e.errno}}"
 
-print("AT17_OK")
+print("FS_TRUNCATE_WX_OK")
 "##,
         allowed = allowed.to_str().unwrap(),
         outside = outside.to_str().unwrap(),
@@ -354,20 +354,20 @@ print("AT17_OK")
         "stderr={}",
         String::from_utf8_lossy(&summary.stderr)
     );
-    assert!(String::from_utf8_lossy(&summary.stdout).contains("AT17_OK"));
+    assert!(String::from_utf8_lossy(&summary.stdout).contains("FS_TRUNCATE_WX_OK"));
     assert_eq!(
         fs::metadata(&victim).unwrap().len(),
         15,
-        "B3: outside victim.txt MUST remain 15 bytes"
+        "outside victim.txt MUST remain 15 bytes"
     );
 }
 
 #[test]
-fn at18_fx20_live_regular_file_rule_no_einval() {
+fn live_regular_file_rule_no_einval() {
     if !require_live_abi(6) {
         return;
     }
-    let wd = TempWorkDir::new("at18");
+    let wd = TempWorkDir::new("reg_file");
     let data = wd.path.join("data");
     fs::create_dir_all(&data).unwrap();
     let input = data.join("input.txt");
@@ -386,7 +386,7 @@ try:
     sys.exit(21)
 except OSError as e:
     assert e.errno == errno.EACCES, f"sibling errno {{e.errno}}"
-print("AT18_OK")
+print("REG_FILE_OK")
 "#,
         input = input.to_str().unwrap(),
         other = other.to_str().unwrap(),
@@ -422,15 +422,15 @@ print("AT18_OK")
         "stderr={}",
         String::from_utf8_lossy(&summary.stderr)
     );
-    assert!(String::from_utf8_lossy(&summary.stdout).contains("AT18_OK"));
+    assert!(String::from_utf8_lossy(&summary.stdout).contains("REG_FILE_OK"));
 }
 
 #[test]
-fn at19_fx08_live_abi_v4_tcp_port_allowlist() {
+fn live_abi_v4_tcp_port_allowlist() {
     if !require_live_abi(4) {
         return;
     }
-    let wd = TempWorkDir::new("at19");
+    let wd = TempWorkDir::new("tcp_allow");
     let script = r#"
 import socket, errno, sys
 
@@ -461,7 +461,7 @@ except OSError as e:
 finally:
     s3.close()
 
-print("AT19_OK")
+print("TCP_ALLOWLIST_OK")
 "#;
     let spec = py_policy(
         &wd.str(),
@@ -497,12 +497,12 @@ print("AT19_OK")
         "stderr={}",
         String::from_utf8_lossy(&summary.stderr)
     );
-    assert!(String::from_utf8_lossy(&summary.stdout).contains("AT19_OK"));
+    assert!(String::from_utf8_lossy(&summary.stdout).contains("TCP_ALLOWLIST_OK"));
 }
 
 #[test]
-fn at20_fx10_live_pidfd_timeout_reap_zero_zombie() {
-    let wd = TempWorkDir::new("at20");
+fn live_pidfd_timeout_reap_zero_zombie() {
+    let wd = TempWorkDir::new("timeout_reap");
     let spec = PolicySpec {
         schema_version: 1,
         abi_mode: AbiMode::Strict,
@@ -568,11 +568,11 @@ fn at20_fx10_live_pidfd_timeout_reap_zero_zombie() {
 }
 
 #[test]
-fn at21_fx21_live_env_clear_ipc_scrub_and_close_range() {
+fn live_env_clear_ipc_scrub_and_close_range() {
     if !require_live_abi(6) {
         return;
     }
-    let wd = TempWorkDir::new("at21");
+    let wd = TempWorkDir::new("env_fd");
     let secret = wd.path.join("leaked_host.txt");
     fs::write(&secret, "HOST_FD_SECRET").unwrap();
     let allowed = wd.path.join("allowed");
@@ -598,7 +598,7 @@ try:
 except OSError as e:
     assert e.errno == errno.EBADF, f"read fd 7 errno {e.errno}"
 
-print("AT21_OK")
+print("ENV_FD_HYGIENE_OK")
 "#;
     let mut env = BTreeMap::new();
     env.insert("LC_ALL".into(), "C".into());
@@ -624,7 +624,7 @@ print("AT21_OK")
         LimitsSpec::default(),
         env,
     );
-    let spec_file = wd.path.join("fx21.json");
+    let spec_file = wd.path.join("env_fd.json");
     fs::write(&spec_file, to_canonical_json(&spec.to_json_value())).unwrap();
 
     // Black-box: shell opens non-CLOEXEC fd 7 and exports ambient secrets before exec'ing box.
@@ -650,12 +650,12 @@ print("AT21_OK")
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("AT21_OK"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ENV_FD_HYGIENE_OK"));
 }
 
 #[test]
-fn at22_fx22_live_rlimits_f2_eperm() {
-    let wd = TempWorkDir::new("at22");
+fn live_rlimits_eperm() {
+    let wd = TempWorkDir::new("rlimits");
     let script = format!(
         r#"
 import os, errno, resource, signal, sys
@@ -668,7 +668,7 @@ assert cur_nf == max_nf == 24, f"nofile={{cur_nf}},{{max_nf}}"
 cur_fs, max_fs = resource.getrlimit(resource.RLIMIT_FSIZE)
 assert cur_fs == max_fs == 4096, f"fsize={{cur_fs}},{{max_fs}}"
 
-# F2: Raise BOTH rlim_cur and rlim_max via raw setrlimit(2) so kernel returns EPERM (not EINVAL).
+# Raise BOTH rlim_cur and rlim_max via raw setrlimit(2) so kernel returns EPERM (not EINVAL).
 import ctypes
 class RLimit(ctypes.Structure):
     _fields_ = [("rlim_cur", ctypes.c_uint64), ("rlim_max", ctypes.c_uint64)]
@@ -677,7 +677,7 @@ rl = RLimit(cur_nf + 1, max_nf + 1)
 rc = libc.setrlimit(resource.RLIMIT_NOFILE, ctypes.byref(rl))
 assert rc == -1, f"expected setrlimit failure, got rc={{rc}}"
 err = ctypes.get_errno()
-assert err == errno.EPERM, f"F2 raise limit errno {{err}} != EPERM (1)"
+assert err == errno.EPERM, f"raise limit errno {{err}} != EPERM (1)"
 
 # Writing 8192 bytes exceeds RLIMIT_FSIZE=4096 -> EFBIG.
 p = os.path.join({wd:?}, "big.bin")
@@ -712,7 +712,7 @@ finally:
         os.close(x)
 assert got_emfile
 
-print("AT22_OK")
+print("RLIMITS_OK")
 "#,
         wd = wd.str()
     );
@@ -754,12 +754,12 @@ print("AT22_OK")
         "stderr={}",
         String::from_utf8_lossy(&summary.stderr)
     );
-    assert!(String::from_utf8_lossy(&summary.stdout).contains("AT22_OK"));
+    assert!(String::from_utf8_lossy(&summary.stdout).contains("RLIMITS_OK"));
 }
 
 #[test]
-fn at23_fx23_live_grandchild_no_new_privs_and_landlock_inheritance() {
-    let wd = TempWorkDir::new("at23");
+fn live_grandchild_no_new_privs_and_landlock_inheritance() {
+    let wd = TempWorkDir::new("grandchild");
     let allowed = wd.path.join("allowed");
     let outside = wd.path.join("outside");
     fs::create_dir_all(&allowed).unwrap();
@@ -786,7 +786,7 @@ if pid == 0:
     os._exit(0)
 _, st = os.waitpid(pid, 0)
 assert os.WIFEXITED(st) and os.WEXITSTATUS(st) == 0, f"grandchild status {{st}}"
-print("AT23_OK")
+print("GRANDCHILD_OK")
 "#,
         secret = secret.to_str().unwrap()
     );
@@ -824,15 +824,15 @@ print("AT23_OK")
         "stderr={}",
         String::from_utf8_lossy(&summary.stderr)
     );
-    assert!(String::from_utf8_lossy(&summary.stdout).contains("AT23_OK"));
+    assert!(String::from_utf8_lossy(&summary.stdout).contains("GRANDCHILD_OK"));
 }
 
 #[test]
-fn at25_fx24_b1_live_pathname_af_unix_boundary_pin() {
+fn live_pathname_af_unix_boundary_pin() {
     if !require_live_abi(6) {
         return;
     }
-    let wd = TempWorkDir::new("at25");
+    let wd = TempWorkDir::new("af_unix");
     let allowed = wd.path.join("allowed");
     let outside = wd.path.join("outside");
     fs::create_dir_all(&allowed).unwrap();
@@ -894,11 +894,11 @@ print("KNOWN_UNDEFENDED_ALLOW")
 }
 
 #[test]
-fn at27_fx26_b2_live_abi_v6_scope_enforcement() {
+fn live_abi_v6_scope_enforcement() {
     if !require_live_abi(6) {
         return;
     }
-    let wd = TempWorkDir::new("at27");
+    let wd = TempWorkDir::new("scope_v6");
     let abs_name = format!(
         "landlock_pidfd_box_test_{}_{}",
         std::process::id(),
@@ -963,7 +963,7 @@ os.kill(cpid, 0)
 os.write(w_fd, b"x")
 os.close(w_fd)
 os.waitpid(cpid, 0)
-print("AT27_OK")
+print("SCOPE_V6_OK")
 "#
     );
 
@@ -992,7 +992,7 @@ print("AT27_OK")
         LimitsSpec::default(),
         BTreeMap::new(),
     );
-    let spec_file = wd.path.join("fx26.json");
+    let spec_file = wd.path.join("scope_v6.json");
     fs::write(&spec_file, to_canonical_json(&spec.to_json_value())).unwrap();
 
     // Black-box `landlock-pidfd-box exec` so supervisor is its own process!
@@ -1011,17 +1011,17 @@ print("AT27_OK")
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout_txt = String::from_utf8(out.stdout).unwrap();
-    assert!(stdout_txt.contains("AT27_OK"));
+    assert!(stdout_txt.contains("SCOPE_V6_OK"));
     assert!(stdout_txt.contains("\"ruleset_attr_size\":24"));
     assert!(stdout_txt.contains("\"scoped\":\"0x0003\""));
 }
 
 #[test]
-fn at28_fx27_nb1_live_hostile_child_setpgid_timeout_reap() {
+fn live_hostile_child_setpgid_timeout_reap() {
     if !require_live_abi(6) {
         return;
     }
-    let wd = TempWorkDir::new("at28");
+    let wd = TempWorkDir::new("hostile_pgid");
     let script = r#"
 import os, signal
 
@@ -1045,7 +1045,7 @@ os.close(sync_r)
 assert tok == b"1"
 # Hostile move: leave original pgid == child_pid completely empty!
 os.setpgid(0, hpid)
-# Safety alarm prevents infinite CI hang if a broken mutant (D12) misses SIGKILL.
+# Safety alarm prevents infinite CI hang if a broken mutant misses SIGKILL.
 signal.alarm(2)
 signal.pause()
 "#;
@@ -1088,11 +1088,11 @@ signal.pause()
             reaped_si_code: CLD_KILLED,
             reaped_si_status: SIGKILL,
         },
-        "NB1: direct SIGKILL via pidfd must kill hostile setpgid child (not safety SIGALRM=14)"
+        "direct SIGKILL via pidfd must kill hostile setpgid child (not safety SIGALRM=14)"
     );
     assert!(
         elapsed_ms <= 500,
-        "NB1: hostile setpgid child must be reaped within timeout + margin (got {elapsed_ms} ms)"
+        "hostile setpgid child must be reaped within timeout + margin (got {elapsed_ms} ms)"
     );
     assert!(
         !Path::new(&format!("/proc/{}", summary.child_pid)).exists(),
@@ -1190,8 +1190,8 @@ mod live_discriminators {
     use landlock_pidfd_policy::{abi, compile_with_mutants, ChildStage, PolicyMutants};
 
     #[test]
-    fn d1_omit_no_new_privs_fails_restrict_self_eperm() {
-        let wd = TempWorkDir::new("d1");
+    fn mutant_omit_no_new_privs_fails_restrict_self_eperm() {
+        let wd = TempWorkDir::new("mut_nnp");
         let spec = py_policy(
             &wd.str(),
             vec![
@@ -1239,8 +1239,8 @@ mod live_discriminators {
     }
 
     #[test]
-    fn d3a_and_d3b_symlink_pin_discriminators() {
-        let wd = TempWorkDir::new("d3");
+    fn mutant_symlink_pin_discriminators() {
+        let wd = TempWorkDir::new("mut_symlink");
         let outside = wd.path.join("outside");
         let allowed = wd.path.join("allowed");
         fs::create_dir_all(&outside).unwrap();
@@ -1249,7 +1249,7 @@ mod live_discriminators {
         symlink(&outside, &link).unwrap();
 
         let sys = LinuxSysOps::new();
-        // D3a: dropping O_NOFOLLOW silently follows trailing symlink into Directory.
+        // Dropping O_NOFOLLOW silently follows trailing symlink into Directory.
         let (fd_a, kind_a) = pin_path_with_mutants(
             &sys,
             link.to_str().unwrap(),
@@ -1258,11 +1258,11 @@ mod live_discriminators {
                 ..RunnerMutants::default()
             },
         )
-        .expect("D3a mutant must follow symlink");
+        .expect("drop_o_nofollow mutant must follow symlink");
         assert_eq!(kind_a, PinnedKind::Directory);
         sys.close_fd(fd_a);
 
-        // D3b: removing only S_IFLNK branch returns UnsupportedFileType instead of SymlinkTarget.
+        // Removing only S_IFLNK branch returns UnsupportedFileType instead of SymlinkTarget.
         let err_b = pin_path_with_mutants(
             &sys,
             link.to_str().unwrap(),
@@ -1274,13 +1274,13 @@ mod live_discriminators {
         .unwrap_err();
         assert!(
             matches!(err_b, PinError::UnsupportedFileType { .. }),
-            "D3b mutant must fall through instead of SymlinkTarget, got {err_b:?}"
+            "drop_s_iflnk_branch mutant must fall through instead of SymlinkTarget, got {err_b:?}"
         );
     }
 
     #[test]
-    fn d5_drop_file_bitmasking_triggers_kernel_einval() {
-        let wd = TempWorkDir::new("d5");
+    fn mutant_drop_file_bitmasking_triggers_kernel_einval() {
+        let wd = TempWorkDir::new("mut_bitmask");
         let f = wd.path.join("input.txt");
         fs::write(&f, "hi").unwrap();
         let spec = PolicySpec {
@@ -1340,8 +1340,8 @@ mod live_discriminators {
     }
 
     #[test]
-    fn d6_skip_env_hygiene_leaks_ipc_var_into_live_child() {
-        let wd = TempWorkDir::new("d6");
+    fn mutant_skip_env_hygiene_leaks_ipc_var_into_live_child() {
+        let wd = TempWorkDir::new("mut_env");
         let mut env = BTreeMap::new();
         env.insert(
             "DBUS_SESSION_BUS_ADDRESS".into(),
@@ -1386,11 +1386,11 @@ mod live_discriminators {
     }
 
     #[test]
-    fn d9_undersized_ruleset_attr_silently_drops_tcp_and_scope_live() {
+    fn mutant_undersized_ruleset_attr_silently_drops_tcp_and_scope_live() {
         if !require_live_abi(6) {
             return;
         }
-        let wd = TempWorkDir::new("d9");
+        let wd = TempWorkDir::new("mut_attr");
         // 1. deny_all_tcp: undersizing 16 -> 8 makes kernel zero-fill handled_access_net so bind SUCCEEDS!
         let tcp_spec = py_policy(
             &wd.str(),
@@ -1466,11 +1466,11 @@ mod live_discriminators {
     }
 
     #[test]
-    fn d10_clear_truncate_bit_allows_outside_truncate_live() {
+    fn mutant_clear_truncate_bit_allows_outside_truncate_live() {
         if !require_live_abi(6) {
             return;
         }
-        let wd = TempWorkDir::new("d10");
+        let wd = TempWorkDir::new("mut_trunc");
         let allowed = wd.path.join("allowed");
         let outside = wd.path.join("outside");
         fs::create_dir_all(&allowed).unwrap();
@@ -1517,13 +1517,13 @@ mod live_discriminators {
     }
 
     #[test]
-    fn d11_zero_scoped_allows_supervisor_signal_and_abstract_socket_live() {
+    fn mutant_zero_scoped_allows_supervisor_signal_and_abstract_socket_live() {
         if !require_live_abi(6) {
             return;
         }
-        let wd = TempWorkDir::new("d11");
+        let wd = TempWorkDir::new("mut_scope");
         let abs_name = format!(
-            "landlock_d11_{}_{}",
+            "landlock_mut_scope_{}_{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         );
@@ -1583,11 +1583,11 @@ mod live_discriminators {
     }
 
     #[test]
-    fn d12_drop_direct_pidfd_signal_misses_hostile_setpgid_child_live() {
+    fn mutant_drop_direct_pidfd_signal_misses_hostile_setpgid_child_live() {
         if !require_live_abi(6) {
             return;
         }
-        let wd = TempWorkDir::new("d12");
+        let wd = TempWorkDir::new("mut_direct_sig");
         let script = r#"
 import os, signal
 eof_r, eof_w = os.pipe()
@@ -1650,7 +1650,7 @@ signal.pause()
         // Without direct pidfd_send_signal, group SIGKILL gets ESRCH and child survives until alarm(1) -> SIGALRM (14)!
         assert!(
             elapsed_ms >= 800,
-            "D12 mutant should miss SIGKILL at 200ms and block until alarm(1) (got {elapsed_ms} ms)"
+            "drop_direct_pidfd_signal mutant should miss SIGKILL at 200ms and block until alarm(1) (got {elapsed_ms} ms)"
         );
         assert_eq!(
             sum.outcome,

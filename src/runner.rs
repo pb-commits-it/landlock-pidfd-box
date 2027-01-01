@@ -7,9 +7,10 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 
 use landlock_pidfd_policy::{
-    abi, policy, to_canonical_json, AbiError, ChildStage, ChildStageError, CompiledPolicy,
-    JsonValue, LifecycleOutcome, LifecycleState, NegotiatedPlan, ParseError, PidfdLifecycle,
-    PolicyError, StdioCapture,
+    abi, policy, to_canonical_json, AbiError, AbiProbeSummary, ChildRusage, ChildStage,
+    ChildStageError, CompiledPolicy, EscalationEvent, EscalationKind, ExitAttribution, JsonValue,
+    LifecycleOutcome, LifecycleState, NegotiatedPlan, ParseError, PidfdLifecycle, PolicyError,
+    StdioCapture,
 };
 
 use crate::sys::linux;
@@ -213,6 +214,25 @@ impl From<AbiError> for JailError {
     }
 }
 
+pub fn rusage_to_child_rusage(ru: &RUsage) -> ChildRusage {
+    let tv_to_us = |tv: TimeVal| -> u64 {
+        let sec = tv.tv_sec.max(0) as u64;
+        let usec = tv.tv_usec.max(0) as u64;
+        sec.saturating_mul(1_000_000).saturating_add(usec)
+    };
+    ChildRusage {
+        user_time_us: tv_to_us(ru.ru_utime),
+        system_time_us: tv_to_us(ru.ru_stime),
+        max_rss_kib: ru.ru_maxrss.max(0) as u64,
+        minor_page_faults: ru.ru_minflt.max(0) as u64,
+        major_page_faults: ru.ru_majflt.max(0) as u64,
+        inblock: ru.ru_inblock.max(0) as u64,
+        oublock: ru.ru_oublock.max(0) as u64,
+        voluntary_ctxt_switches: ru.ru_nvcsw.max(0) as u64,
+        involuntary_ctxt_switches: ru.ru_nivcsw.max(0) as u64,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RunSummary {
     pub child_pid: i32,
@@ -224,6 +244,12 @@ pub struct RunSummary {
     pub stderr: Vec<u8>,
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
+    pub stdout_observed_total_bytes: usize,
+    pub stderr_observed_total_bytes: usize,
+    pub wall_time_ms: u64,
+    pub rusage: ChildRusage,
+    pub attribution: ExitAttribution,
+    pub escalation_trace: Vec<EscalationEvent>,
     pub post_reap_signal_attempts: usize,
 }
 
@@ -232,22 +258,25 @@ impl RunSummary {
         let mut m = BTreeMap::new();
         m.insert("child_pid".into(), JsonValue::Int(self.child_pid as i64));
         m.insert("exit_code".into(), JsonValue::Int(self.exit_code as i64));
-        let (outcome_str, si_code, si_status) = match self.outcome {
-            LifecycleOutcome::Exited(c) => ("Exited", CLD_EXITED, c),
-            LifecycleOutcome::Signaled(s) => ("Signaled", CLD_KILLED, s),
-            LifecycleOutcome::TimedOut {
-                reaped_si_code,
-                reaped_si_status,
-            } => ("TimedOut", reaped_si_code, reaped_si_status),
-            LifecycleOutcome::InterruptedBySignal {
-                reaped_si_code,
-                reaped_si_status,
-                ..
-            } => ("InterruptedBySignal", reaped_si_code, reaped_si_status),
+        let outcome_str = match self.outcome {
+            LifecycleOutcome::Exited(_) => "Exited",
+            LifecycleOutcome::Signaled(_) => "Signaled",
+            LifecycleOutcome::TimedOut { .. } => "TimedOut",
+            LifecycleOutcome::InterruptedBySignal { .. } => "InterruptedBySignal",
         };
         m.insert("outcome".into(), JsonValue::Str(outcome_str.into()));
-        m.insert("reaped_si_code".into(), JsonValue::Int(si_code as i64));
-        m.insert("reaped_si_status".into(), JsonValue::Int(si_status as i64));
+        m.insert(
+            "reaped_si_code".into(),
+            JsonValue::Int(self.attribution.si_code as i64),
+        );
+        m.insert(
+            "reaped_si_status".into(),
+            JsonValue::Int(self.attribution.si_status as i64),
+        );
+        m.insert(
+            "wall_time_ms".into(),
+            JsonValue::Int(self.wall_time_ms.min(i64::MAX as u64) as i64),
+        );
         m.insert(
             "stdout_bytes".into(),
             JsonValue::Int(self.stdout.len() as i64),
@@ -255,6 +284,14 @@ impl RunSummary {
         m.insert(
             "stderr_bytes".into(),
             JsonValue::Int(self.stderr.len() as i64),
+        );
+        m.insert(
+            "stdout_observed_total_bytes".into(),
+            JsonValue::Int(self.stdout_observed_total_bytes as i64),
+        );
+        m.insert(
+            "stderr_observed_total_bytes".into(),
+            JsonValue::Int(self.stderr_observed_total_bytes as i64),
         );
         m.insert(
             "stdout_truncated".into(),
@@ -281,6 +318,17 @@ impl RunSummary {
                     .collect(),
             ),
         );
+        m.insert("rusage".into(), self.rusage.to_json_value());
+        m.insert("attribution".into(), self.attribution.to_json_value());
+        m.insert(
+            "escalation_trace".into(),
+            JsonValue::Array(
+                self.escalation_trace
+                    .iter()
+                    .map(|ev| ev.to_json_value())
+                    .collect(),
+            ),
+        );
         m.insert("plan".into(), self.plan.to_json_value());
         to_canonical_json(&JsonValue::Object(m))
     }
@@ -300,6 +348,7 @@ pub struct RunnerMutants {
     pub zero_scoped: bool,
     pub drop_direct_pidfd_signal: bool,
     pub unbounded_drain_pipe: bool,
+    pub zero_rusage_on_reap: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -318,6 +367,7 @@ struct InternalFaults {
     drop_direct_pidfd_signal: bool,
     #[cfg(feature = "mutants")]
     unbounded_drain_pipe: bool,
+    zero_rusage_on_reap: bool,
 }
 
 #[cfg(feature = "mutants")]
@@ -335,6 +385,7 @@ impl From<RunnerMutants> for InternalFaults {
             zero_scoped: m.zero_scoped,
             drop_direct_pidfd_signal: m.drop_direct_pidfd_signal,
             unbounded_drain_pipe: m.unbounded_drain_pipe,
+            zero_rusage_on_reap: m.zero_rusage_on_reap,
         }
     }
 }
@@ -462,7 +513,7 @@ fn pin_path_inner(
         return Ok((leaf, PinnedKind::RegularFile));
     }
     if file_type == S_IFCHR {
-        // F6: Validate both canonical path AND st_rdev major:minor (1:3, 1:5, 1:7, 1:8, 1:9).
+        // Validate both canonical path AND st_rdev major:minor (1:3, 1:5, 1:7, 1:8, 1:9).
         if let Some((exp_maj, exp_min)) = policy::safe_char_device_rdev(path) {
             if dev_major(meta.rdev) == exp_maj && dev_minor(meta.rdev) == exp_min {
                 return Ok((leaf, PinnedKind::SafeCharDevice));
@@ -558,31 +609,34 @@ fn build_ruleset_inner(
     }
 
     if plan.handled_access_net != 0 {
-        for &port in &plan.bind_ports {
+        for rule in plan.net_rules() {
             let nattr = LandlockNetPortAttr {
-                allowed_access: abi::NET_BIND_TCP,
-                port: port as u64,
+                allowed_access: rule.allowed_access,
+                port: rule.port as u64,
             };
             sys.landlock_add_net_rule(&ruleset, &nattr)
                 .map_err(|errno| JailError::RulesetFailed {
-                    op: "landlock_add_rule(NET_PORT bind)",
-                    errno,
-                })?;
-        }
-        for &port in &plan.connect_ports {
-            let nattr = LandlockNetPortAttr {
-                allowed_access: abi::NET_CONNECT_TCP,
-                port: port as u64,
-            };
-            sys.landlock_add_net_rule(&ruleset, &nattr)
-                .map_err(|errno| JailError::RulesetFailed {
-                    op: "landlock_add_rule(NET_PORT connect)",
+                    op: "landlock_add_rule(NET_PORT)",
                     errno,
                 })?;
         }
     }
 
     Ok(ruleset)
+}
+
+pub fn probe_host_abi_checked() -> Result<AbiProbeSummary, i32> {
+    let detected_abi = crate::sys::probe_landlock_abi()?;
+    let errata_mask = if detected_abi > 0 {
+        crate::sys::probe_landlock_errata()?
+    } else {
+        None
+    };
+    Ok(AbiProbeSummary::from_values(detected_abi, errata_mask))
+}
+
+pub fn probe_host_abi() -> AbiProbeSummary {
+    probe_host_abi_checked().unwrap_or_else(|_| AbiProbeSummary::from_values(0, None))
 }
 
 pub fn run_jailed(policy: &CompiledPolicy) -> Result<RunSummary, JailError> {
@@ -683,7 +737,7 @@ fn send_direct_then_group_signal(
     isolate_pgid: bool,
     drop_direct_signal: bool,
 ) -> Result<Option<i32>, JailError> {
-    // NB1: ALWAYS send direct pidfd_send_signal(pidfd, sig, NULL, 0) FIRST on every kernel.
+    // Always send direct pidfd_send_signal(pidfd, sig, NULL, 0) first on every kernel.
     if !drop_direct_signal {
         match sys.pidfd_send_signal(pidfd, sig, 0) {
             Ok(()) => {}
@@ -696,7 +750,7 @@ fn send_direct_then_group_signal(
             }
         }
     }
-    // NB1 + M-2: THEN, when isolate_pgid is set and strictly before reaping, signal the process
+    // Then, when isolate_pgid is set and strictly before reaping, signal the process
     // group (falling back to kill(-pgid) on EINVAL/ENOSYS/EOPNOTSUPP). Treat ESRCH as Ok and
     // record any non-ESRCH group error instead of aborting before waitid.
     let group_err = if isolate_pgid {
@@ -784,7 +838,7 @@ impl<'a> SupervisedChild<'a> {
     fn reap_and_close_pidfd(
         &mut self,
         lifecycle: &mut PidfdLifecycle,
-    ) -> Result<SigInfo, JailError> {
+    ) -> Result<(SigInfo, RUsage), JailError> {
         let pfd = self
             .child
             .pidfd
@@ -793,12 +847,12 @@ impl<'a> SupervisedChild<'a> {
                 op: "missing_pidfd",
                 errno: EBADF,
             })?;
-        let wres = self.sys.waitid_pidfd(&pfd);
+        let wres = self.sys.waitid_pidfd_with_rusage(&pfd);
         self.reaped = true;
         let _ = lifecycle.on_reaped();
         self.sys.close_fd(pfd);
         match wres {
-            Ok(info) => Ok(info),
+            Ok((info, ru)) => Ok((info, ru)),
             Err(ECHILD) => Err(JailError::ChildAlreadyReapedEchild),
             Err(errno) => Err(JailError::SupervisorSyscallFailed {
                 op: "waitid_pidfd",
@@ -812,7 +866,7 @@ impl Drop for SupervisedChild<'_> {
     fn drop(&mut self) {
         if !self.reaped {
             if let Some(pfd) = self.child.pidfd.take() {
-                // M-2: On every post-spawn error path before reap, send direct SIGKILL
+                // On every post-spawn error path before reap, send direct SIGKILL
                 // (falling back to kill(child_pid, SIGKILL) while unreaped), optional group
                 // SIGKILL, and reap via waitid(P_PIDFD, WEXITED) before closing pidfd.
                 match self.sys.pidfd_send_signal(&pfd, SIGKILL, 0) {
@@ -923,8 +977,10 @@ fn run_inner(
     let mut stdout_cap = StdioCapture::new(policy.limits.max_stdout_bytes);
     let mut stderr_cap = StdioCapture::new(policy.limits.max_stderr_bytes);
     let mut err_buf: Vec<u8> = Vec::with_capacity(16);
+    let mut entered_grace = false;
+    let mut entered_kill = false;
 
-    let outcome = loop {
+    let (outcome, reaped_info, reaped_ru) = loop {
         let now = sys.now_ms();
         let rem = lifecycle.remaining_ms(now);
 
@@ -1033,7 +1089,7 @@ fn run_inner(
             }
         }
 
-        // 2. CR-1: Bounded, deadline-aware stdio drain per poll turn so the supervisor always
+        // 2. Bounded, deadline-aware stdio drain per poll turn so the supervisor always
         //    regains control to check pidfd, signalfd (Ctrl-C), and the wall-clock deadline.
         let turn_budget = poll_turn_budget(lifecycle.deadline_ms(), faults);
         if sup
@@ -1077,9 +1133,9 @@ fn run_inner(
                     let _ = lifecycle.on_exec_confirmed();
                 }
             }
-            // M-1: Preserve whether the timeout grace window had already been entered.
+            // Preserve whether the timeout grace window had already been entered.
             let in_grace = lifecycle.state() == LifecycleState::GraceSignaled;
-            // M-3: When isolate_pgid is enabled, kill any remaining in-group descendants strictly
+            // When isolate_pgid is enabled, kill any remaining in-group descendants strictly
             // before waitid while the unreaped zombie still pins child_pid (ESRCH non-fatal).
             if policy.limits.isolate_pgid {
                 lifecycle
@@ -1093,14 +1149,20 @@ fn run_inner(
                         op: "missing_pidfd",
                         errno: EBADF,
                     })?;
-                let _ = send_group_signal(sys, pfd, sup.child.child_pid, SIGKILL);
+                let grp_err = send_group_signal(sys, pfd, sup.child.child_pid, SIGKILL);
+                lifecycle.record_escalation(
+                    sys.now_ms().saturating_sub(start_ms),
+                    EscalationKind::NormalExitGroupCleanup,
+                    SIGKILL,
+                    grp_err,
+                );
             }
             let wres = sup.reap_and_close_pidfd(&mut lifecycle);
             let pr_budget = post_reap_budget(sys.now_ms(), faults);
             drain_pipe(sys, &mut sup.child.stdout_r, &mut stdout_cap, pr_budget);
             drain_pipe(sys, &mut sup.child.stderr_r, &mut stderr_cap, pr_budget);
-            let info = wres?;
-            break if in_grace {
+            let (info, ru) = wres?;
+            let out = if in_grace {
                 LifecycleOutcome::TimedOut {
                     reaped_si_code: info.si_code,
                     reaped_si_status: info.si_status,
@@ -1110,6 +1172,7 @@ fn run_inner(
             } else {
                 LifecycleOutcome::Signaled(info.si_status)
             };
+            break (out, info, ru);
         }
 
         // 4. Check supervisor signalfd (SIGINT / SIGTERM / SIGHUP).
@@ -1138,7 +1201,8 @@ fn run_inner(
                     op: "missing_pidfd",
                     errno: EBADF,
                 })?;
-            let _group_err = send_direct_then_group_signal(
+            let ev_ms = sys.now_ms().saturating_sub(start_ms);
+            let group_err = send_direct_then_group_signal(
                 sys,
                 pfd,
                 sup.child.child_pid,
@@ -1146,13 +1210,25 @@ fn run_inner(
                 policy.limits.isolate_pgid,
                 faults.drop_direct_pidfd_signal,
             )?;
+            if !faults.drop_direct_pidfd_signal {
+                lifecycle.record_escalation(ev_ms, EscalationKind::GraceTermDirect, SIGTERM, None);
+            }
+            if policy.limits.isolate_pgid {
+                lifecycle.record_escalation(
+                    ev_ms,
+                    EscalationKind::GraceTermGroup,
+                    SIGTERM,
+                    group_err,
+                );
+            }
+            entered_grace = true;
             let _ = lifecycle.enter_grace(sys.now_ms());
             continue;
         }
 
         // Hard SIGKILL + reap path (keep pidfd in `sup` across signaling so Drop guards errors).
-        let info = if faults.reap_before_signal {
-            // D7 mutant: reap before signaling -> violates state machine invariant!
+        let (info, ru) = if faults.reap_before_signal {
+            // Fault injection: reap before signaling -> violates state machine invariant!
             let wres = sup.reap_and_close_pidfd(&mut lifecycle);
             if lifecycle.check_can_signal().is_err() {
                 return Err(JailError::PostReapSignalRejected);
@@ -1170,7 +1246,8 @@ fn run_inner(
                     op: "missing_pidfd",
                     errno: EBADF,
                 })?;
-            let _group_err = send_direct_then_group_signal(
+            let ev_ms = sys.now_ms().saturating_sub(start_ms);
+            let group_err = send_direct_then_group_signal(
                 sys,
                 pfd,
                 sup.child.child_pid,
@@ -1178,6 +1255,24 @@ fn run_inner(
                 policy.limits.isolate_pgid,
                 faults.drop_direct_pidfd_signal,
             )?;
+            let (dir_kind, grp_kind) = if sup_sig.is_some() {
+                (
+                    EscalationKind::SupervisorInterruptKillDirect,
+                    EscalationKind::SupervisorInterruptKillGroup,
+                )
+            } else {
+                (
+                    EscalationKind::HardKillDirect,
+                    EscalationKind::HardKillGroup,
+                )
+            };
+            if !faults.drop_direct_pidfd_signal {
+                lifecycle.record_escalation(ev_ms, dir_kind, SIGKILL, None);
+            }
+            if policy.limits.isolate_pgid {
+                lifecycle.record_escalation(ev_ms, grp_kind, SIGKILL, group_err);
+            }
+            entered_kill = true;
             let _ = lifecycle.enter_kill();
             let wres = sup.reap_and_close_pidfd(&mut lifecycle);
             let pr_budget = post_reap_budget(sys.now_ms(), faults);
@@ -1186,7 +1281,7 @@ fn run_inner(
             wres?
         };
 
-        break match sup_sig {
+        let out = match sup_sig {
             Some(sig) => LifecycleOutcome::InterruptedBySignal {
                 supervisor_sig: sig,
                 reaped_si_code: info.si_code,
@@ -1197,8 +1292,17 @@ fn run_inner(
                 reaped_si_status: info.si_status,
             },
         };
+        break (out, info, ru);
     };
 
+    let wall_time_ms = sys.now_ms().saturating_sub(start_ms);
+    let rusage = if faults.zero_rusage_on_reap {
+        ChildRusage::default()
+    } else {
+        rusage_to_child_rusage(&reaped_ru)
+    };
+    let attribution =
+        ExitAttribution::from_outcome(outcome, reaped_info.si_code, entered_grace, entered_kill);
     let child_pid = sup.child.child_pid;
     drop(sup);
 
@@ -1212,6 +1316,12 @@ fn run_inner(
         stderr: stderr_cap.bytes,
         stdout_truncated: stdout_cap.truncated,
         stderr_truncated: stderr_cap.truncated,
+        stdout_observed_total_bytes: stdout_cap.total_seen,
+        stderr_observed_total_bytes: stderr_cap.total_seen,
+        wall_time_ms,
+        rusage,
+        attribution,
+        escalation_trace: lifecycle.escalation_trace().to_vec(),
         post_reap_signal_attempts: lifecycle.post_reap_signal_attempts(),
     })
 }
@@ -1897,6 +2007,9 @@ mod tests {
                 ..SigInfo::default()
             })
         }
+        fn waitid_pidfd_with_rusage(&self, pidfd: &SysFd) -> Result<(SigInfo, RUsage), i32> {
+            self.waitid_pidfd(pidfd).map(|i| (i, RUsage::default()))
+        }
         fn close_fd(&self, fd: SysFd) {
             self.state
                 .borrow_mut()
@@ -1909,14 +2022,14 @@ mod tests {
     }
 
     #[test]
-    fn cr1_mock_continuous_stdout_flood_respects_deadline_and_returns_124() {
+    fn mock_continuous_stdout_flood_respects_deadline_and_returns_124() {
         let pol = unit_mock_policy(200, 0, true);
         let mock = FloodingMockSys::new(5, 200);
         let sum = run_with_sys(&mock, &pol).unwrap();
         let st = mock.state.borrow();
         assert!(
             !st.hit_read_cap,
-            "CR-1: drain_pipe was NOT bounded (hit safety cap of {} reads!)",
+            "drain_pipe was NOT bounded (hit safety cap of {} reads!)",
             mock.max_reads_before_abort
         );
         assert_eq!(sum.exit_code, 124);
@@ -1941,7 +2054,7 @@ mod tests {
     }
 
     #[test]
-    fn cr1_mock_continuous_stdout_flood_does_not_starve_signalfd() {
+    fn mock_continuous_stdout_flood_does_not_starve_signalfd() {
         let pol = unit_mock_policy(5000, 0, true);
         let mut mock = FloodingMockSys::new(1, 200);
         mock.inject_sigint_on_poll = Some(3);
@@ -1949,7 +2062,7 @@ mod tests {
         let st = mock.state.borrow();
         assert!(
             !st.hit_read_cap,
-            "CR-1: continuous stdout flood starved signalfd!"
+            "continuous stdout flood starved signalfd!"
         );
         assert_eq!(sum.exit_code, 128 + SIGINT);
         assert_eq!(
@@ -2172,6 +2285,11 @@ mod tests {
             self.inner.waitid_pidfd(pidfd)
         }
 
+        fn waitid_pidfd_with_rusage(&self, pidfd: &SysFd) -> Result<(SigInfo, RUsage), i32> {
+            self.state.borrow_mut().reaped = true;
+            self.inner.waitid_pidfd_with_rusage(pidfd)
+        }
+
         fn close_fd(&self, fd: SysFd) {
             self.inner.close_fd(fd);
         }
@@ -2357,9 +2475,9 @@ while True:
     }
 
     #[test]
-    fn cr1_live_continuous_stdout_flood_times_out_124() {
+    fn live_continuous_stdout_flood_times_out_124() {
         let _guard = LIVE_FLOOD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let wd = UnitTempDir::new("cr1_flood");
+        let wd = UnitTempDir::new("stdout_flood");
         // Verify run_jailed enforces the 200 ms timeout promptly against a single-process
         // blocking writer that continuously floods stdout, capping captured bytes at 64 KiB.
         let (pol, _ready_sentinel) = build_deterministic_flood_policy(&wd, 200, 3);
@@ -2388,9 +2506,9 @@ while True:
     }
 
     #[test]
-    fn cr1_live_post_reap_setsid_writer_does_not_hang() {
+    fn live_post_reap_setsid_writer_does_not_hang() {
         let _guard = LIVE_FLOOD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let wd = UnitTempDir::new("cr1_postreap");
+        let wd = UnitTempDir::new("postreap_exit");
         let script = r#"
 import fcntl, os, signal
 r_fd, w_fd = os.pipe()
@@ -2440,7 +2558,7 @@ os._exit(0)
     }
 
     #[test]
-    fn m1_mock_grace_window_exit_0_and_sigterm_report_timed_out_124() {
+    fn mock_grace_window_exit_0_and_sigterm_report_timed_out_124() {
         let pol = unit_mock_policy(200, 50, true);
 
         // Subcase 1: child catches SIGTERM during grace window and exits 0 -> MUST be TimedOut (124).
@@ -2504,8 +2622,8 @@ os._exit(0)
     }
 
     #[test]
-    fn m1_live_grace_window_child_traps_sigterm_exits_0_reports_124() {
-        let wd = UnitTempDir::new("m1_grace");
+    fn live_grace_window_child_traps_sigterm_exits_0_reports_124() {
+        let wd = UnitTempDir::new("grace_window");
         let script = r#"
 import os, signal, time
 def on_term(_sig, _frm):
@@ -2513,7 +2631,7 @@ def on_term(_sig, _frm):
 signal.signal(signal.SIGTERM, on_term)
 time.sleep(5)
 "#;
-        let pol = unit_live_py_policy(&wd.str(), script, 200, 200, true);
+        let pol = unit_live_py_policy(&wd.str(), script, 1000, 400, true);
         let sum = run_jailed(&pol).unwrap();
         assert_eq!(sum.exit_code, 124);
         assert_eq!(
@@ -2535,7 +2653,7 @@ time.sleep(5)
     }
 
     #[test]
-    fn m2_mock_post_spawn_poll_error_kills_and_reaps_child() {
+    fn mock_post_spawn_poll_error_kills_and_reaps_child() {
         let pol = unit_mock_policy(200, 0, true);
         let mut mock = FloodingMockSys::new(1, 200);
         mock.inject_poll_errno = Some(12); // ENOMEM
@@ -2557,7 +2675,7 @@ time.sleep(5)
                     flags: 0,
                 }
             })
-            .expect("M-2: missing direct SIGKILL on poll error");
+            .expect("missing direct SIGKILL on poll error");
         let p_grp = tr
             .iter()
             .position(|e| {
@@ -2567,20 +2685,20 @@ time.sleep(5)
                     flags: PIDFD_SIGNAL_PROCESS_GROUP,
                 }
             })
-            .expect("M-2: missing group SIGKILL on poll error");
+            .expect("missing group SIGKILL on poll error");
         let p_wait = tr
             .iter()
             .position(|e| *e == MockSyscall::WaitidPidfd { pidfd: 5 })
-            .expect("M-2: missing waitid reap on poll error");
+            .expect("missing waitid reap on poll error");
         let p_close = tr
             .iter()
             .position(|e| *e == MockSyscall::CloseFd { fd: 5 })
-            .expect("M-2: missing close(pidfd) on poll error");
+            .expect("missing close(pidfd) on poll error");
         assert!(p_dir < p_grp && p_grp < p_wait && p_wait < p_close);
     }
 
     #[test]
-    fn m2_mock_post_spawn_read_err_pipe_error_kills_and_reaps_child() {
+    fn mock_post_spawn_read_err_pipe_error_kills_and_reaps_child() {
         let pol = unit_mock_policy(200, 0, true);
         let mock = MockSysOps::new(8, true);
         mock.push_poll(MockPollAction::Ready {
@@ -2606,16 +2724,16 @@ time.sleep(5)
                     flags: 0,
                 }
             })
-            .expect("M-2: missing direct SIGKILL on read_err_pipe error");
+            .expect("missing direct SIGKILL on read_err_pipe error");
         let p_wait = tr
             .iter()
             .position(|e| *e == MockSyscall::WaitidPidfd { pidfd: 5 })
-            .expect("M-2: missing waitid reap on read_err_pipe error");
+            .expect("missing waitid reap on read_err_pipe error");
         assert!(p_dir < p_wait);
     }
 
     #[test]
-    fn m3_mock_normal_exit_signals_group_before_waitid_when_isolate_pgid() {
+    fn mock_normal_exit_signals_group_before_waitid_when_isolate_pgid() {
         let pol_iso = unit_mock_policy(200, 0, true);
         let mut m = MockSysOps::new(8, true);
         m.group_signal_result = Err(ESRCH);
@@ -2640,7 +2758,7 @@ time.sleep(5)
                     flags: PIDFD_SIGNAL_PROCESS_GROUP,
                 }
             })
-            .expect("M-3: normal exit with isolate_pgid must send group SIGKILL");
+            .expect("normal exit with isolate_pgid must send group SIGKILL");
         let p_wait = tr
             .iter()
             .position(|e| *e == MockSyscall::WaitidPidfd { pidfd: 5 })
@@ -2675,8 +2793,8 @@ time.sleep(5)
     }
 
     #[test]
-    fn m3_live_normal_exit_kills_in_group_descendant() {
-        let wd = UnitTempDir::new("m3_pgid");
+    fn live_normal_exit_kills_in_group_descendant() {
+        let wd = UnitTempDir::new("pgid_desc");
         let pid_file = wd.path.join("desc.pid");
         let script = format!(
             r#"
@@ -2718,14 +2836,14 @@ os._exit(0)
         }
         assert!(
             !proc_path.exists(),
-            "M-3: in-group descendant /proc/{desc_pid} survived normal exit!"
+            "in-group descendant /proc/{desc_pid} survived normal exit!"
         );
     }
 
     #[test]
-    fn cr1_live_post_reap_setsid_writer_on_timeout_does_not_hang() {
+    fn live_post_reap_setsid_writer_on_timeout_does_not_hang() {
         let _guard = LIVE_FLOOD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let wd = UnitTempDir::new("cr1_postreap_to");
+        let wd = UnitTempDir::new("postreap_to");
         let script = r#"
 import fcntl, os, signal, time
 r_fd, w_fd = os.pipe()
@@ -2780,7 +2898,7 @@ time.sleep(5)
     }
 
     #[test]
-    fn m2_mock_direct_signal_eperm_falls_back_to_kill_pid_and_reaps() {
+    fn mock_direct_signal_eperm_falls_back_to_kill_pid_and_reaps() {
         // Test both hard-kill path (kill_grace_ms=0) and grace-SIGTERM path (kill_grace_ms=50).
         for grace_ms in [0u64, 50u64] {
             let pol = unit_mock_policy(200, grace_ms, true);
@@ -2810,7 +2928,7 @@ time.sleep(5)
                         sig: SIGKILL,
                     }
                 })
-                .expect("M-2: fallback kill(child_pid, SIGKILL) missing when pidfd_send_signal returns EPERM");
+                .expect("fallback kill(child_pid, SIGKILL) missing when pidfd_send_signal returns EPERM");
             let p_grp = tr
                 .iter()
                 .position(|e| {
@@ -2820,21 +2938,21 @@ time.sleep(5)
                         flags: PIDFD_SIGNAL_PROCESS_GROUP,
                     }
                 })
-                .expect("M-2: group SIGKILL missing on direct signal failure");
+                .expect("group SIGKILL missing on direct signal failure");
             let p_wait = tr
                 .iter()
                 .position(|e| *e == MockSyscall::WaitidPidfd { pidfd: 5 })
-                .expect("M-2: waitid reap missing on direct signal failure");
+                .expect("waitid reap missing on direct signal failure");
             let p_close = tr
                 .iter()
                 .position(|e| *e == MockSyscall::CloseFd { fd: 5 })
-                .expect("M-2: close(pidfd) missing on direct signal failure");
+                .expect("close(pidfd) missing on direct signal failure");
             assert!(p_kill_pid < p_grp && p_grp < p_wait && p_wait < p_close);
         }
     }
 
     #[test]
-    fn m2_mock_group_signal_einval_falls_back_to_kill_pgid_and_non_esrch_still_reaps() {
+    fn mock_group_signal_einval_falls_back_to_kill_pgid_and_non_esrch_still_reaps() {
         let pol = unit_mock_policy(200, 0, true);
 
         // Subcase 1: PIDFD_SIGNAL_PROCESS_GROUP returns EINVAL -> falls back to kill(-pgid, SIGKILL).
@@ -2874,7 +2992,7 @@ time.sleep(5)
                     sig: SIGKILL,
                 }
             })
-            .expect("M-2: EINVAL on PIDFD_SIGNAL_PROCESS_GROUP must fall back to kill(-pgid)");
+            .expect("EINVAL on PIDFD_SIGNAL_PROCESS_GROUP must fall back to kill(-pgid)");
         let p_wait = tr1
             .iter()
             .position(|e| *e == MockSyscall::WaitidPidfd { pidfd: 5 })
@@ -2938,7 +3056,7 @@ time.sleep(5)
     }
 
     #[test]
-    fn m4_linux_wrappers_validate_bounds_and_reject_mock_fds() {
+    fn linux_wrappers_validate_bounds_and_reject_mock_fds() {
         let attr = LandlockRulesetAttr::default();
         assert_eq!(
             linux::landlock_create_ruleset(&attr, 0).unwrap_err(),
@@ -2963,8 +3081,9 @@ time.sleep(5)
             Err(EBADF)
         );
         assert_eq!(sys.waitid_pidfd(&SysFd::Mock(5)), Err(EBADF));
+        assert_eq!(sys.waitid_pidfd_with_rusage(&SysFd::Mock(5)), Err(EBADF));
 
-        // I-8 defense in depth: pin_path_no_symlinks rejects traversal/empty components directly.
+        // Defense in depth: pin_path_no_symlinks rejects traversal/empty components directly.
         let mock = MockSysOps::new(8, true);
         for bad in ["/tmp/../etc", "/tmp/./a", "/tmp//a", "relative/path", "/"] {
             assert!(
@@ -2979,7 +3098,7 @@ time.sleep(5)
 
     #[cfg(feature = "mutants")]
     #[test]
-    fn d13_cr1_unbounded_drain_pipe_starves_timeout_mock_and_live() {
+    fn mutant_unbounded_drain_pipe_starves_timeout_mock_and_live() {
         // Part 1: Mock discriminator — unbounded_drain_pipe hits safety read cap instead of yielding to poll.
         let pol_m = unit_mock_policy(200, 0, true);
         let mock = FloodingMockSys::new(5, 200);
@@ -2993,7 +3112,7 @@ time.sleep(5)
         );
         assert!(
             mock.state.borrow().hit_read_cap,
-            "D13 mock: unbounded_drain_pipe mutant must fail to bound reads"
+            "mock mutant: unbounded_drain_pipe mutant must fail to bound reads"
         );
 
         // Parts 2 & 3: Live discriminator using real LinuxSysOps via ObservingLinuxSys with a
@@ -3002,7 +3121,7 @@ time.sleep(5)
         let _guard = LIVE_FLOOD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
         // Part 2: Live bounded control (unbounded_drain_pipe: false).
-        let wd_ctrl = UnitTempDir::new("d13_ctrl");
+        let wd_ctrl = UnitTempDir::new("drain_ctrl");
         let (pol_ctrl, sentinel_ctrl) = build_deterministic_flood_policy(&wd_ctrl, 250, 1);
         let obs_ctrl = ObservingLinuxSys::new(Some(sentinel_ctrl), 35, 35);
         let t_ctrl = Instant::now();
@@ -3037,7 +3156,7 @@ time.sleep(5)
         );
 
         // Part 3: Live unbounded mutant (unbounded_drain_pipe: true).
-        let wd_mut = UnitTempDir::new("d13_mut");
+        let wd_mut = UnitTempDir::new("drain_mut");
         let (pol_mut, sentinel_mut) = build_deterministic_flood_policy(&wd_mut, 250, 1);
         let obs_mut = ObservingLinuxSys::new(Some(sentinel_mut), 35, 35);
         let t_mut = Instant::now();

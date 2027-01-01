@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::json::{parse_json, JsonValue, ParseError};
+use crate::json::{parse_json, to_canonical_json, JsonValue, ParseError};
 
 pub const MAX_FS_RULES: usize = 128;
 pub const MAX_PATH_BYTES: usize = 4_096;
@@ -220,6 +220,39 @@ pub struct CompiledPolicy {
     pub bind_ports: Vec<u16>,
     pub connect_ports: Vec<u16>,
     pub limits: LimitsSpec,
+}
+
+impl CompiledPolicy {
+    /// Materializes a canonical `PolicySpec` with `fs_rules` sorted by `(component_count, path)`,
+    /// ports sorted ascending, environment keys in `BTreeMap` order, and explicit defaults.
+    pub fn to_canonical_spec(&self) -> PolicySpec {
+        PolicySpec {
+            schema_version: 1,
+            abi_mode: self.abi_mode,
+            fs_abi: self.fs_abi,
+            min_abi: self.min_abi,
+            scope: self.scope,
+            exec: self.exec.clone(),
+            fs_rules: self
+                .fs_rules
+                .iter()
+                .map(|r| FsRuleSpec {
+                    path: r.path.clone(),
+                    access: r.access,
+                })
+                .collect(),
+            net: NetSpec {
+                mode: self.net_mode,
+                bind_ports: self.bind_ports.clone(),
+                connect_ports: self.connect_ports.clone(),
+            },
+            limits: self.limits.clone(),
+        }
+    }
+
+    pub fn to_canonical_json(&self) -> String {
+        to_canonical_json(&self.to_canonical_spec().to_json_value())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -542,7 +575,7 @@ fn compile_inner(
     for r in &spec.fs_rules {
         let comp_count = validate_canonical_path(&r.path)?;
         let safe_dev = is_safe_char_device_path(&r.path);
-        // F1: Reject directory/device rules at or beneath /dev except the 5 SafeCharDevice rules.
+        // Reject directory/device rules at or beneath /dev except the 5 SafeCharDevice rules.
         if is_dev_tree_path(&r.path) && !safe_dev {
             return Err(PolicyError::DevPathForbidden {
                 path: r.path.clone(),
@@ -740,6 +773,10 @@ fn validate_ports(ports: &[u16]) -> Result<Vec<u16>, PolicyError> {
 }
 
 impl PolicySpec {
+    pub fn normalize(&self) -> Result<PolicySpec, PolicyError> {
+        compile(self).map(|c| c.to_canonical_spec())
+    }
+
     pub fn from_json_str(input: &str) -> Result<Self, ParseError> {
         let val = parse_json(input)?;
         Self::from_json_value(&val)

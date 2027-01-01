@@ -1,4 +1,300 @@
+use std::collections::BTreeMap;
 use std::fmt;
+
+use crate::json::JsonValue;
+
+pub const MAX_ESCALATION_EVENTS: usize = 16;
+
+const CLD_EXITED_CODE: i32 = 1;
+const CLD_DUMPED_CODE: i32 = 3;
+
+pub fn signal_name(sig: i32) -> Option<&'static str> {
+    match sig {
+        1 => Some("SIGHUP"),
+        2 => Some("SIGINT"),
+        3 => Some("SIGQUIT"),
+        4 => Some("SIGILL"),
+        5 => Some("SIGTRAP"),
+        6 => Some("SIGABRT"),
+        7 => Some("SIGBUS"),
+        8 => Some("SIGFPE"),
+        9 => Some("SIGKILL"),
+        10 => Some("SIGUSR1"),
+        11 => Some("SIGSEGV"),
+        12 => Some("SIGUSR2"),
+        13 => Some("SIGPIPE"),
+        14 => Some("SIGALRM"),
+        15 => Some("SIGTERM"),
+        17 => Some("SIGCHLD"),
+        18 => Some("SIGCONT"),
+        19 => Some("SIGSTOP"),
+        24 => Some("SIGXCPU"),
+        25 => Some("SIGXFSZ"),
+        31 => Some("SIGSYS"),
+        _ => None,
+    }
+}
+
+/// Child resource usage captured atomically via 5-argument Linux `waitid(P_PIDFD, ..., &rusage)`.
+///
+/// Note: kernel `rusage` accounts for the direct child and its waited descendants; descendants
+/// that escape into a separate session via `setsid` and outlive the direct child are excluded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChildRusage {
+    pub user_time_us: u64,
+    pub system_time_us: u64,
+    pub max_rss_kib: u64,
+    pub minor_page_faults: u64,
+    pub major_page_faults: u64,
+    pub inblock: u64,
+    pub oublock: u64,
+    pub voluntary_ctxt_switches: u64,
+    pub involuntary_ctxt_switches: u64,
+}
+
+impl ChildRusage {
+    pub fn to_json_value(&self) -> JsonValue {
+        let mut m = BTreeMap::new();
+        m.insert(
+            "user_time_us".into(),
+            JsonValue::Int(self.user_time_us.min(i64::MAX as u64) as i64),
+        );
+        m.insert(
+            "system_time_us".into(),
+            JsonValue::Int(self.system_time_us.min(i64::MAX as u64) as i64),
+        );
+        m.insert(
+            "max_rss_kib".into(),
+            JsonValue::Int(self.max_rss_kib.min(i64::MAX as u64) as i64),
+        );
+        m.insert(
+            "minor_page_faults".into(),
+            JsonValue::Int(self.minor_page_faults.min(i64::MAX as u64) as i64),
+        );
+        m.insert(
+            "major_page_faults".into(),
+            JsonValue::Int(self.major_page_faults.min(i64::MAX as u64) as i64),
+        );
+        m.insert(
+            "inblock".into(),
+            JsonValue::Int(self.inblock.min(i64::MAX as u64) as i64),
+        );
+        m.insert(
+            "oublock".into(),
+            JsonValue::Int(self.oublock.min(i64::MAX as u64) as i64),
+        );
+        m.insert(
+            "voluntary_ctxt_switches".into(),
+            JsonValue::Int(self.voluntary_ctxt_switches.min(i64::MAX as u64) as i64),
+        );
+        m.insert(
+            "involuntary_ctxt_switches".into(),
+            JsonValue::Int(self.involuntary_ctxt_switches.min(i64::MAX as u64) as i64),
+        );
+        JsonValue::Object(m)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EscalationKind {
+    GraceTermDirect,
+    GraceTermGroup,
+    HardKillDirect,
+    HardKillGroup,
+    NormalExitGroupCleanup,
+    SupervisorInterruptKillDirect,
+    SupervisorInterruptKillGroup,
+}
+
+impl EscalationKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EscalationKind::GraceTermDirect => "grace_term_direct",
+            EscalationKind::GraceTermGroup => "grace_term_group",
+            EscalationKind::HardKillDirect => "hard_kill_direct",
+            EscalationKind::HardKillGroup => "hard_kill_group",
+            EscalationKind::NormalExitGroupCleanup => "normal_exit_group_cleanup",
+            EscalationKind::SupervisorInterruptKillDirect => "supervisor_interrupt_kill_direct",
+            EscalationKind::SupervisorInterruptKillGroup => "supervisor_interrupt_kill_group",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EscalationEvent {
+    pub elapsed_ms: u64,
+    pub kind: EscalationKind,
+    pub signal: i32,
+    pub signal_name: Option<&'static str>,
+    pub errno: Option<i32>,
+}
+
+impl EscalationEvent {
+    pub fn to_json_value(&self) -> JsonValue {
+        let mut m = BTreeMap::new();
+        m.insert(
+            "elapsed_ms".into(),
+            JsonValue::Int(self.elapsed_ms.min(i64::MAX as u64) as i64),
+        );
+        m.insert("kind".into(), JsonValue::Str(self.kind.as_str().into()));
+        m.insert("signal".into(), JsonValue::Int(self.signal as i64));
+        m.insert(
+            "signal_name".into(),
+            match self.signal_name {
+                Some(n) => JsonValue::Str(n.into()),
+                None => JsonValue::Null,
+            },
+        );
+        m.insert(
+            "errno".into(),
+            match self.errno {
+                Some(e) => JsonValue::Int(e as i64),
+                None => JsonValue::Null,
+            },
+        );
+        JsonValue::Object(m)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExitAttribution {
+    pub category: &'static str,
+    pub si_code: i32,
+    pub si_status: i32,
+    pub signal: Option<i32>,
+    pub signal_name: Option<&'static str>,
+    pub core_dumped: bool,
+    pub supervisor_signal: Option<i32>,
+    pub supervisor_signal_name: Option<&'static str>,
+    pub timed_out: bool,
+}
+
+impl ExitAttribution {
+    pub fn from_outcome(
+        outcome: LifecycleOutcome,
+        reaped_si_code: i32,
+        entered_grace: bool,
+        entered_kill: bool,
+    ) -> Self {
+        let core_dumped = reaped_si_code == CLD_DUMPED_CODE;
+        match outcome {
+            LifecycleOutcome::Exited(code) => Self {
+                category: if code == 0 {
+                    "normal_exit"
+                } else {
+                    "nonzero_exit"
+                },
+                si_code: CLD_EXITED_CODE,
+                si_status: code,
+                signal: None,
+                signal_name: None,
+                core_dumped: false,
+                supervisor_signal: None,
+                supervisor_signal_name: None,
+                timed_out: false,
+            },
+            LifecycleOutcome::Signaled(sig) => Self {
+                category: if core_dumped {
+                    "signaled_core_dumped"
+                } else {
+                    "signaled"
+                },
+                si_code: reaped_si_code,
+                si_status: sig,
+                signal: Some(sig),
+                signal_name: signal_name(sig),
+                core_dumped,
+                supervisor_signal: None,
+                supervisor_signal_name: None,
+                timed_out: false,
+            },
+            LifecycleOutcome::TimedOut {
+                reaped_si_code: code,
+                reaped_si_status: status,
+            } => {
+                let cd = code == CLD_DUMPED_CODE;
+                let (category, sig) = if code == CLD_EXITED_CODE {
+                    ("timed_out_grace_exit", None)
+                } else if entered_grace && !entered_kill {
+                    ("timed_out_grace_signaled", Some(status))
+                } else {
+                    ("timed_out_hard_kill", Some(status))
+                };
+                Self {
+                    category,
+                    si_code: code,
+                    si_status: status,
+                    signal: sig,
+                    signal_name: sig.and_then(signal_name),
+                    core_dumped: cd,
+                    supervisor_signal: None,
+                    supervisor_signal_name: None,
+                    timed_out: true,
+                }
+            }
+            LifecycleOutcome::InterruptedBySignal {
+                supervisor_sig,
+                reaped_si_code: code,
+                reaped_si_status: status,
+            } => {
+                let sig = if code == CLD_EXITED_CODE {
+                    None
+                } else {
+                    Some(status)
+                };
+                Self {
+                    category: "interrupted_by_supervisor_signal",
+                    si_code: code,
+                    si_status: status,
+                    signal: sig,
+                    signal_name: sig.and_then(signal_name),
+                    core_dumped: code == CLD_DUMPED_CODE,
+                    supervisor_signal: Some(supervisor_sig),
+                    supervisor_signal_name: signal_name(supervisor_sig),
+                    timed_out: false,
+                }
+            }
+        }
+    }
+
+    pub fn to_json_value(&self) -> JsonValue {
+        let mut m = BTreeMap::new();
+        m.insert("category".into(), JsonValue::Str(self.category.into()));
+        m.insert("si_code".into(), JsonValue::Int(self.si_code as i64));
+        m.insert("si_status".into(), JsonValue::Int(self.si_status as i64));
+        m.insert(
+            "signal".into(),
+            match self.signal {
+                Some(s) => JsonValue::Int(s as i64),
+                None => JsonValue::Null,
+            },
+        );
+        m.insert(
+            "signal_name".into(),
+            match self.signal_name {
+                Some(n) => JsonValue::Str(n.into()),
+                None => JsonValue::Null,
+            },
+        );
+        m.insert("core_dumped".into(), JsonValue::Bool(self.core_dumped));
+        m.insert(
+            "supervisor_signal".into(),
+            match self.supervisor_signal {
+                Some(s) => JsonValue::Int(s as i64),
+                None => JsonValue::Null,
+            },
+        );
+        m.insert(
+            "supervisor_signal_name".into(),
+            match self.supervisor_signal_name {
+                Some(n) => JsonValue::Str(n.into()),
+                None => JsonValue::Null,
+            },
+        );
+        m.insert("timed_out".into(), JsonValue::Bool(self.timed_out));
+        JsonValue::Object(m)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleState {
@@ -153,6 +449,7 @@ pub struct PidfdLifecycle {
     deadline_ms: u64,
     kill_grace_ms: u64,
     post_reap_signal_attempts: usize,
+    escalation_trace: Vec<EscalationEvent>,
 }
 
 impl PidfdLifecycle {
@@ -163,7 +460,32 @@ impl PidfdLifecycle {
             deadline_ms: start_ms.saturating_add(timeout_ms),
             kill_grace_ms,
             post_reap_signal_attempts: 0,
+            escalation_trace: Vec::new(),
         }
+    }
+
+    pub fn record_escalation(
+        &mut self,
+        elapsed_ms: u64,
+        kind: EscalationKind,
+        signal: i32,
+        errno: Option<i32>,
+    ) -> bool {
+        if self.escalation_trace.len() >= MAX_ESCALATION_EVENTS {
+            return false;
+        }
+        self.escalation_trace.push(EscalationEvent {
+            elapsed_ms,
+            kind,
+            signal,
+            signal_name: signal_name(signal),
+            errno,
+        });
+        true
+    }
+
+    pub fn escalation_trace(&self) -> &[EscalationEvent] {
+        &self.escalation_trace
     }
 
     pub fn state(&self) -> LifecycleState {

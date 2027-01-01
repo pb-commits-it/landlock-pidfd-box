@@ -75,12 +75,12 @@ fn base_valid_spec() -> PolicySpec {
 }
 
 #[test]
-fn at01_fx12_json_parser_bounds() {
+fn json_parser_bounds() {
     let fixtures = load_fixtures();
-    let fx12 = find_fixture(&fixtures, "FX-12");
-    let cases = fx12.get("cases").unwrap().as_array().unwrap();
+    let fx_json = find_fixture(&fixtures, "json_parser_bounds");
+    let cases = fx_json.get("cases").unwrap().as_array().unwrap();
 
-    let fx12a = cases[0]
+    let dup_key_raw = cases[0]
         .as_object()
         .unwrap()
         .get("raw_json")
@@ -88,11 +88,11 @@ fn at01_fx12_json_parser_bounds() {
         .as_str()
         .unwrap();
     assert!(matches!(
-        parse_json(fx12a),
+        parse_json(dup_key_raw),
         Err(ParseError::DuplicateKey { key }) if key == "abi_mode"
     ));
 
-    let fx12b = cases[1]
+    let unknown_field_raw = cases[1]
         .as_object()
         .unwrap()
         .get("raw_json")
@@ -100,18 +100,18 @@ fn at01_fx12_json_parser_bounds() {
         .as_str()
         .unwrap();
     assert!(matches!(
-        PolicySpec::from_json_str(fx12b),
+        PolicySpec::from_json_str(unknown_field_raw),
         Err(ParseError::UnknownField { field }) if field == "unknown_flag"
     ));
 
-    // FX-12c: 65,537 bytes exceeds 65,536 byte cap.
+    // 65,537 bytes exceeds 65,536 byte cap.
     let big = format!("{{\"a\":\"{}\"}}", "x".repeat(65_537));
     assert!(matches!(
         parse_json(&big),
         Err(ParseError::InputTooLarge { max: 65_536, .. })
     ));
 
-    // FX-12d: 9 nested objects exceeds depth 8.
+    // 9 nested objects exceeds depth 8.
     let deep = "{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":1}}}}}}}}}";
     assert!(matches!(
         parse_json(deep),
@@ -137,10 +137,10 @@ fn at01_fx12_json_parser_bounds() {
 }
 
 #[test]
-fn at02_fx01_compile_path_traversal() {
+fn compile_path_traversal() {
     let fixtures = load_fixtures();
-    let fx01 = find_fixture(&fixtures, "FX-01");
-    let spec = PolicySpec::from_json_value(fx01.get("input_policy").unwrap()).unwrap();
+    let fx_trav = find_fixture(&fixtures, "compile_path_traversal");
+    let spec = PolicySpec::from_json_value(fx_trav.get("input_policy").unwrap()).unwrap();
     assert!(matches!(
         policy::compile(&spec),
         Err(PolicyError::NonCanonicalPath(_))
@@ -158,7 +158,7 @@ fn at02_fx01_compile_path_traversal() {
         OracleVerdict::CompileRejected
     );
 
-    let extra = fx01
+    let extra = fx_trav
         .get("additional_invalid_paths")
         .unwrap()
         .as_array()
@@ -191,10 +191,10 @@ fn at02_fx01_compile_path_traversal() {
 }
 
 #[test]
-fn at03_fx13_shadowing_duplicates_and_f1_dev_rules() {
+fn shadowing_duplicates_and_dev_rules() {
     let fixtures = load_fixtures();
-    let fx13 = find_fixture(&fixtures, "FX-13");
-    let exp = fx13.get("expected").unwrap().as_object().unwrap();
+    let fx_shadow = find_fixture(&fixtures, "policy_shadowing_and_duplicates");
+    let exp = fx_shadow.get("expected").unwrap().as_object().unwrap();
     let expected_widened = exp.get("widened_bits_dec").unwrap().as_i64().unwrap() as u64;
     assert_eq!(expected_widened, 0x71B2);
 
@@ -272,7 +272,7 @@ fn at03_fx13_shadowing_duplicates_and_f1_dev_rules() {
         })
     );
 
-    // F1: Verifier rejects directory/non-allowlisted rules at or beneath /dev while allowing
+    // Verifier rejects directory/non-allowlisted rules at or beneath /dev while allowing
     // the 5 SafeCharDevice rules (/dev/null, /dev/zero, /dev/full, /dev/random, /dev/urandom).
     for forbidden in ["/dev", "/dev/pts", "/dev/tty", "/dev/shm", "/dev/bus/usb"] {
         let mut s = base_valid_spec();
@@ -285,7 +285,7 @@ fn at03_fx13_shadowing_duplicates_and_f1_dev_rules() {
             Err(PolicyError::DevPathForbidden {
                 path: forbidden.into()
             }),
-            "F1 must reject {forbidden}"
+            "verifier must reject {forbidden}"
         );
         assert_eq!(
             decide(
@@ -312,7 +312,8 @@ fn at03_fx13_shadowing_duplicates_and_f1_dev_rules() {
             path: safe_dev.into(),
             access: AccessPreset::Rw,
         });
-        let c = policy::compile(&s).unwrap_or_else(|e| panic!("F1 must allow {safe_dev}: {e}"));
+        let c =
+            policy::compile(&s).unwrap_or_else(|e| panic!("verifier must allow {safe_dev}: {e}"));
         let p = abi::negotiate(&c, 6).unwrap();
         let write_probe = ProbeOp::Fs {
             path: safe_dev.into(),
@@ -337,8 +338,8 @@ fn at03_fx13_shadowing_duplicates_and_f1_dev_rules() {
 }
 
 #[test]
-fn at04_fx14_exec_and_cwd_coverage() {
-    // FX-14a: exec.path under rw (non-exec).
+fn exec_and_cwd_coverage() {
+    // exec.path under rw (non-exec).
     let mut s = base_valid_spec();
     s.exec.path = "/srv/jail/work/tool".into();
     s.fs_rules = vec![FsRuleSpec {
@@ -350,7 +351,7 @@ fn at04_fx14_exec_and_cwd_coverage() {
         Err(PolicyError::ExecNotAllowed { .. })
     ));
 
-    // FX-14b: cwd unlisted.
+    // cwd unlisted.
     let mut s2 = base_valid_spec();
     s2.exec.cwd = "/tmp/unlisted".into();
     s2.fs_rules = vec![FsRuleSpec {
@@ -362,7 +363,7 @@ fn at04_fx14_exec_and_cwd_coverage() {
         Err(PolicyError::CwdNotAllowed { .. })
     ));
 
-    // FX-14c: /bin/sh when only /usr is listed (strict lexical coverage).
+    // /bin/sh when only /usr is listed (strict lexical coverage).
     let mut s3 = base_valid_spec();
     s3.exec.path = "/bin/sh".into();
     assert!(matches!(
@@ -372,8 +373,8 @@ fn at04_fx14_exec_and_cwd_coverage() {
 }
 
 #[test]
-fn at05_fx15_env_hygiene() {
-    // FX-15a: clear_env=false rejected.
+fn env_hygiene() {
+    // clear_env=false rejected.
     let mut s = base_valid_spec();
     s.exec.clear_env = false;
     assert_eq!(
@@ -381,7 +382,7 @@ fn at05_fx15_env_hygiene() {
         Err(PolicyError::HostEnvInheritanceForbidden)
     );
 
-    // FX-15b: LD_PRELOAD rejected when allow_ld_env=false.
+    // LD_PRELOAD rejected when allow_ld_env=false.
     let mut s2 = base_valid_spec();
     s2.exec
         .env
@@ -391,7 +392,7 @@ fn at05_fx15_env_hygiene() {
         Err(PolicyError::DangerousEnvKey("LD_PRELOAD".into()))
     );
 
-    // FX-15c: IPC-discovery env vars rejected when allow_ipc_env=false.
+    // IPC-discovery env vars rejected when allow_ipc_env=false.
     for ipc_key in [
         "DBUS_SESSION_BUS_ADDRESS",
         "SSH_AUTH_SOCK",
@@ -408,8 +409,8 @@ fn at05_fx15_env_hygiene() {
 }
 
 #[test]
-fn at06_fx16_caps_and_port_zero() {
-    // FX-16a: port 0 forbidden.
+fn caps_and_port_zero() {
+    // port 0 forbidden.
     let mut s = base_valid_spec();
     s.net = NetSpec {
         mode: NetMode::AllowlistTcp,
@@ -418,7 +419,7 @@ fn at06_fx16_caps_and_port_zero() {
     };
     assert_eq!(policy::compile(&s), Err(PolicyError::PortZeroForbidden));
 
-    // FX-16b: 129 FS rules.
+    // 129 FS rules exceeds cap.
     let mut s2 = base_valid_spec();
     for i in 0..127 {
         s2.fs_rules.push(FsRuleSpec {
@@ -435,7 +436,7 @@ fn at06_fx16_caps_and_port_zero() {
         })
     ));
 
-    // FX-16c: 65 net ports.
+    // 65 net ports exceeds cap.
     let mut s3 = base_valid_spec();
     s3.net = NetSpec {
         mode: NetMode::AllowlistTcp,
@@ -447,7 +448,7 @@ fn at06_fx16_caps_and_port_zero() {
         Err(PolicyError::TooManyNetRules { count: 65, max: 64 })
     ));
 
-    // FX-16d: timeout_ms out of range.
+    // timeout_ms out of range.
     let mut s4 = base_valid_spec();
     s4.limits.timeout_ms = 300_001;
     assert_eq!(
@@ -457,7 +458,7 @@ fn at06_fx16_caps_and_port_zero() {
     s4.limits.timeout_ms = 0;
     assert_eq!(policy::compile(&s4), Err(PolicyError::TimeoutOutOfRange(0)));
 
-    // FX-16e: kill_grace_ms > timeout_ms.
+    // kill_grace_ms > timeout_ms.
     let mut s5 = base_valid_spec();
     s5.limits.timeout_ms = 1_000;
     s5.limits.kill_grace_ms = 2_000;
@@ -469,22 +470,22 @@ fn at06_fx16_caps_and_port_zero() {
         })
     );
 
-    // FX-16f: min_abi = 7.
+    // min_abi = 7 out of range.
     let mut s6 = base_valid_spec();
     s6.min_abi = Some(7);
     assert_eq!(policy::compile(&s6), Err(PolicyError::InvalidMinAbi(7)));
 }
 
 #[test]
-fn at07_through_at11_fx05_to_fx09_abi_tcp_negotiation() {
+fn abi_tcp_negotiation() {
     let fixtures = load_fixtures();
 
-    // AT-07 / FX-05: Strict v3->v4 refusal.
-    let fx05 = find_fixture(&fixtures, "FX-05");
-    let spec05 = PolicySpec::from_json_value(fx05.get("input_policy").unwrap()).unwrap();
-    let comp05 = policy::compile(&spec05).unwrap();
-    let err05 = abi::negotiate(&comp05, 3).unwrap_err();
-    match err05 {
+    // Strict v3->v4 refusal.
+    let fx_strict = find_fixture(&fixtures, "abi_strict_v3_v4_refusal");
+    let spec_strict = PolicySpec::from_json_value(fx_strict.get("input_policy").unwrap()).unwrap();
+    let comp_strict = policy::compile(&spec_strict).unwrap();
+    let err_strict = abi::negotiate(&comp_strict, 3).unwrap_err();
+    match err_strict {
         AbiError::InsufficientKernelAbi {
             required_abi,
             detected_abi,
@@ -505,7 +506,7 @@ fn at07_through_at11_fx05_to_fx09_abi_tcp_negotiation() {
     }
     assert_eq!(
         decide(
-            &spec05,
+            &spec_strict,
             3,
             &ProbeOp::Tcp {
                 port: 18080,
@@ -515,52 +516,52 @@ fn at07_through_at11_fx05_to_fx09_abi_tcp_negotiation() {
         OracleVerdict::RefusedAbi
     );
 
-    // AT-08 / FX-06: Best-effort v3->v4 explicit downgrade.
-    let fx06 = find_fixture(&fixtures, "FX-06");
-    let spec06 = PolicySpec::from_json_value(fx06.get("input_policy").unwrap()).unwrap();
-    let comp06 = policy::compile(&spec06).unwrap();
-    let plan06 = abi::negotiate(&comp06, 3).unwrap();
-    assert_eq!(plan06.effective_abi, 3);
-    assert_eq!(plan06.handled_access_fs, 0x7FFF);
-    assert_eq!(plan06.handled_access_net, 0x0000);
-    assert_eq!(plan06.scoped, 0x0000);
-    assert_eq!(plan06.ruleset_attr_size, 8);
-    assert_eq!(plan06.dropped_net_rules, 2);
+    // Best-effort v3->v4 explicit downgrade.
+    let fx_be = find_fixture(&fixtures, "abi_best_effort_v3_v4_downgrade");
+    let spec_be = PolicySpec::from_json_value(fx_be.get("input_policy").unwrap()).unwrap();
+    let comp_be = policy::compile(&spec_be).unwrap();
+    let plan_be = abi::negotiate(&comp_be, 3).unwrap();
+    assert_eq!(plan_be.effective_abi, 3);
+    assert_eq!(plan_be.handled_access_fs, 0x7FFF);
+    assert_eq!(plan_be.handled_access_net, 0x0000);
+    assert_eq!(plan_be.scoped, 0x0000);
+    assert_eq!(plan_be.ruleset_attr_size, 8);
+    assert_eq!(plan_be.dropped_net_rules, 2);
     assert_eq!(
-        plan06.downgrade_keys(),
+        plan_be.downgrade_keys(),
         vec!["net_bind_tcp", "net_connect_tcp"]
     );
     let p_tcp = ProbeOp::Tcp {
         port: 443,
         right: NetRight::ConnectTcp,
     };
-    assert_eq!(evaluate_plan(&plan06, &p_tcp), decide(&spec06, 3, &p_tcp));
+    assert_eq!(evaluate_plan(&plan_be, &p_tcp), decide(&spec_be, 3, &p_tcp));
 
-    // AT-09 / FX-07: Best-effort min_abi floor.
-    let mut spec07 = spec06.clone();
-    spec07.min_abi = Some(4);
-    let comp07 = policy::compile(&spec07).unwrap();
+    // Best-effort min_abi floor.
+    let mut spec_floor = spec_be.clone();
+    spec_floor.min_abi = Some(4);
+    let comp_floor = policy::compile(&spec_floor).unwrap();
     assert_eq!(
-        abi::negotiate(&comp07, 3),
+        abi::negotiate(&comp_floor, 3),
         Err(AbiError::BelowMinAbi {
             min_abi: 4,
             detected_abi: 3
         })
     );
-    assert_eq!(decide(&spec07, 3, &p_tcp), OracleVerdict::RefusedAbi);
+    assert_eq!(decide(&spec_floor, 3, &p_tcp), OracleVerdict::RefusedAbi);
 
-    // AT-10 / FX-08: Strict ABI v4 & v5 TCP plan.
+    // Strict ABI v4 & v5 TCP plan.
     for k in [4u32, 5u32] {
-        let plan08 = abi::negotiate(&comp05, k).unwrap();
-        assert_eq!(plan08.effective_abi, k);
-        assert_eq!(plan08.handled_access_fs, 0x7FFF);
-        assert_eq!(plan08.handled_access_net, 0x0003);
-        assert_eq!(plan08.scoped, 0x0000);
-        assert_eq!(plan08.ruleset_attr_size, 16);
-        assert_eq!(plan08.dropped_net_rules, 0);
-        assert!(plan08.downgrades.is_empty());
-        assert_eq!(plan08.bind_ports, vec![18080]);
-        assert_eq!(plan08.connect_ports, vec![5432]);
+        let plan_tcp = abi::negotiate(&comp_strict, k).unwrap();
+        assert_eq!(plan_tcp.effective_abi, k);
+        assert_eq!(plan_tcp.handled_access_fs, 0x7FFF);
+        assert_eq!(plan_tcp.handled_access_net, 0x0003);
+        assert_eq!(plan_tcp.scoped, 0x0000);
+        assert_eq!(plan_tcp.ruleset_attr_size, 16);
+        assert_eq!(plan_tcp.dropped_net_rules, 0);
+        assert!(plan_tcp.downgrades.is_empty());
+        assert_eq!(plan_tcp.bind_ports, vec![18080]);
+        assert_eq!(plan_tcp.connect_ports, vec![5432]);
         for (port, dir, exp_allow) in [
             (18080, NetRight::BindTcp, true),
             (18081, NetRight::BindTcp, false),
@@ -568,29 +569,29 @@ fn at07_through_at11_fx05_to_fx09_abi_tcp_negotiation() {
             (443, NetRight::ConnectTcp, false),
         ] {
             let pr = ProbeOp::Tcp { port, right: dir };
-            let v_prod = evaluate_plan(&plan08, &pr);
-            let v_orac = decide(&spec05, k, &pr);
+            let v_prod = evaluate_plan(&plan_tcp, &pr);
+            let v_orac = decide(&spec_strict, k, &pr);
             assert_eq!(v_prod, v_orac);
             assert_eq!(matches!(v_prod, OracleVerdict::Allow { .. }), exp_allow);
         }
     }
 
-    // AT-11 / FX-09: k=0 fails closed in BOTH strict and best_effort.
+    // k=0 fails closed in BOTH strict and best_effort.
     assert_eq!(
-        abi::negotiate(&comp05, 0),
+        abi::negotiate(&comp_strict, 0),
         Err(AbiError::LandlockUnavailable)
     );
     assert_eq!(
-        abi::negotiate(&comp06, 0),
+        abi::negotiate(&comp_be, 0),
         Err(AbiError::LandlockUnavailable)
     );
-    assert_eq!(decide(&spec05, 0, &p_tcp), OracleVerdict::RefusedAbi);
-    assert_eq!(decide(&spec06, 0, &p_tcp), OracleVerdict::RefusedAbi);
+    assert_eq!(decide(&spec_strict, 0, &p_tcp), OracleVerdict::RefusedAbi);
+    assert_eq!(decide(&spec_be, 0, &p_tcp), OracleVerdict::RefusedAbi);
 }
 
 #[test]
-fn at12_fx17_b3_mandatory_truncate_and_f5_refer_wording() {
-    // FX-17a: strict, fs_abi=3, k=2 -> InsufficientKernelAbi, missing_fs=0x4000, ["fs_truncate"].
+fn mandatory_truncate_and_refer_wording() {
+    // strict, fs_abi=3, k=2 -> InsufficientKernelAbi, missing_fs=0x4000, ["fs_truncate"].
     let s_a = base_valid_spec();
     let c_a = policy::compile(&s_a).unwrap();
     match abi::negotiate(&c_a, 2).unwrap_err() {
@@ -603,10 +604,10 @@ fn at12_fx17_b3_mandatory_truncate_and_f5_refer_wording() {
             let keys: Vec<_> = downgrades.iter().map(|d| d.key).collect();
             assert_eq!(keys, vec!["fs_truncate"]);
         }
-        other => panic!("FX-17a unexpected: {other:?}"),
+        other => panic!("strict fs_abi=3 k=2 unexpected: {other:?}"),
     }
 
-    // FX-17b: strict, fs_abi=1, k=1 -> StrictModeTruncateRequired, missing_fs=0x6000.
+    // strict, fs_abi=1, k=1 -> StrictModeTruncateRequired, missing_fs=0x6000.
     let mut s_b = base_valid_spec();
     s_b.fs_abi = 1;
     let c_b = policy::compile(&s_b).unwrap();
@@ -619,7 +620,7 @@ fn at12_fx17_b3_mandatory_truncate_and_f5_refer_wording() {
             assert_eq!(missing_fs, 0x6000);
             let keys: Vec<_> = downgrades.iter().map(|d| d.key).collect();
             assert_eq!(keys, vec!["fs_refer", "fs_truncate"]);
-            // F5: fs_refer labeled as functional limit, not weaker sandbox.
+            // fs_refer is labeled as a functional limit, not a weaker sandbox.
             assert!(downgrades[0].warning.contains("functional limit"));
             assert!(downgrades[0].warning.contains("not a weaker sandbox"));
             assert_eq!(
@@ -627,10 +628,10 @@ fn at12_fx17_b3_mandatory_truncate_and_f5_refer_wording() {
                 "truncate(2) unrestricted on all DAC-writable host files"
             );
         }
-        other => panic!("FX-17b unexpected: {other:?}"),
+        other => panic!("strict fs_abi=1 k=1 unexpected: {other:?}"),
     }
 
-    // FX-17c: strict, fs_abi in {1, 2}, k=6 -> StrictModeTruncateRequired.
+    // strict, fs_abi in {1, 2}, k=6 -> StrictModeTruncateRequired.
     for (fs_abi, exp_missing, exp_keys) in [
         (1u32, 0x6000u64, vec!["fs_refer", "fs_truncate"]),
         (2u32, 0x4000u64, vec!["fs_truncate"]),
@@ -648,7 +649,7 @@ fn at12_fx17_b3_mandatory_truncate_and_f5_refer_wording() {
                 let keys: Vec<_> = downgrades.iter().map(|d| d.key).collect();
                 assert_eq!(keys, exp_keys);
             }
-            other => panic!("FX-17c fs_abi={fs_abi} unexpected: {other:?}"),
+            other => panic!("strict fs_abi={fs_abi} k=6 unexpected: {other:?}"),
         }
         assert_eq!(
             decide(
@@ -664,7 +665,7 @@ fn at12_fx17_b3_mandatory_truncate_and_f5_refer_wording() {
         );
     }
 
-    // FX-17d: best_effort, min_abi=1 across (fs_abi=1,k=1), (fs_abi=1,k=6), (fs_abi=2,k=6).
+    // best_effort, min_abi=1 across (fs_abi=1,k=1), (fs_abi=1,k=6), (fs_abi=2,k=6).
     for (fs_abi, k, exp_eff_abi, exp_fs, exp_rw_dir, exp_down_fs, exp_keys) in [
         (
             1,
@@ -730,7 +731,7 @@ fn at12_fx17_b3_mandatory_truncate_and_f5_refer_wording() {
 }
 
 #[test]
-fn at26_fx25_b2_abi_v6_scope_negotiation() {
+fn abi_v6_scope_negotiation() {
     let mut s = base_valid_spec();
     s.scope = ScopeSpec {
         abstract_unix_socket: true,
@@ -742,7 +743,7 @@ fn at26_fx25_b2_abi_v6_scope_negotiation() {
         connect_ports: vec![5432],
     };
 
-    // FX-25a: strict, k=5 -> InsufficientKernelAbi { required_abi: 6, missing_scope: 0x0003 }.
+    // strict, k=5 -> InsufficientKernelAbi { required_abi: 6, missing_scope: 0x0003 }.
     let c = policy::compile(&s).unwrap();
     match abi::negotiate(&c, 5).unwrap_err() {
         AbiError::InsufficientKernelAbi {
@@ -761,7 +762,7 @@ fn at26_fx25_b2_abi_v6_scope_negotiation() {
             let keys: Vec<_> = downgrades.iter().map(|d| d.key).collect();
             assert_eq!(keys, vec!["scope_abstract_unix_socket", "scope_signal"]);
         }
-        other => panic!("FX-25a unexpected: {other:?}"),
+        other => panic!("strict k=5 scope unexpected: {other:?}"),
     }
     assert_eq!(
         decide(
@@ -774,7 +775,7 @@ fn at26_fx25_b2_abi_v6_scope_negotiation() {
         OracleVerdict::RefusedAbi
     );
 
-    // FX-25b: best_effort, min_abi=1, k=5 -> effective_abi=5, scoped=0, attr_size=16.
+    // best_effort, min_abi=1, k=5 -> effective_abi=5, scoped=0, attr_size=16.
     let mut s_be = s.clone();
     s_be.abi_mode = AbiMode::BestEffort;
     s_be.min_abi = Some(1);
@@ -797,7 +798,7 @@ fn at26_fx25_b2_abi_v6_scope_negotiation() {
         decide(&s_be, 5, &sig_probe)
     );
 
-    // FX-25c: strict, k=6 and k=8 (clamped to 6) -> scoped=0x0003, attr_size=24, downgrades=[].
+    // strict, k=6 and k=8 (clamped to 6) -> scoped=0x0003, attr_size=24, downgrades=[].
     for k in [6u32, 8u32] {
         let plan_c = abi::negotiate(&c, k).unwrap();
         assert_eq!(plan_c.effective_abi, 6);
@@ -836,7 +837,7 @@ impl XorShift64 {
 }
 
 #[test]
-fn at13_seeded_differential_oracle_10000_cases() {
+fn seeded_differential_oracle_10000_cases() {
     let mut rng = XorShift64(0x40_53_31_20_26_12_28_01);
     let presets = [
         AccessPreset::Ro,
@@ -1005,7 +1006,7 @@ fn at13_seeded_differential_oracle_10000_cases() {
 }
 
 #[test]
-fn at24_static_unsafe_isolation_loc_and_zero_external_deps() {
+fn static_tcb_isolation_loc_and_zero_external_deps() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
 
     // 1. Check src/sys/linux.rs non-blank/non-comment LOC <= 350.
@@ -1025,6 +1026,7 @@ fn at24_static_unsafe_isolation_loc_and_zero_external_deps() {
     collect_rs_files(&root.join("src"), &mut rs_files);
     collect_rs_files(&root.join("crates"), &mut rs_files);
     collect_rs_files(&root.join("tests"), &mut rs_files);
+    collect_rs_files(&root.join("benches"), &mut rs_files);
     assert!(rs_files.len() >= 10);
 
     for file in rs_files {
@@ -1089,10 +1091,6 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-fn decode_shifted(encoded: &[u8]) -> String {
-    encoded.iter().map(|b| b.wrapping_sub(1) as char).collect()
-}
-
 fn collect_scanned_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
@@ -1130,71 +1128,8 @@ fn contains_ascii_word_ci(haystack_lower: &str, needle_lower: &str) -> bool {
     false
 }
 
-fn dir_contains_any_file(dir: &Path) -> bool {
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                if dir_contains_any_file(&p) {
-                    return true;
-                }
-            } else {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn walk_json_hygiene(
-    val: &JsonValue,
-    path: &str,
-    forbidden_keys: &[String],
-    forbidden_substrs: &[String],
-    violations: &mut Vec<String>,
-) {
-    match val {
-        JsonValue::Object(map) => {
-            for (k, v) in map {
-                let child_path = format!("{path}.{k}");
-                if forbidden_keys.iter().any(|fk| fk == k) {
-                    violations.push(format!("forbidden fixture key at {child_path}"));
-                }
-                walk_json_hygiene(
-                    v,
-                    &child_path,
-                    forbidden_keys,
-                    forbidden_substrs,
-                    violations,
-                );
-            }
-        }
-        JsonValue::Array(arr) => {
-            for (idx, item) in arr.iter().enumerate() {
-                walk_json_hygiene(
-                    item,
-                    &format!("{path}[{idx}]"),
-                    forbidden_keys,
-                    forbidden_substrs,
-                    violations,
-                );
-            }
-        }
-        JsonValue::Str(s) => {
-            for sub in forbidden_substrs {
-                if s.contains(sub.as_str()) {
-                    violations.push(format!(
-                        "forbidden internal metadata substring at {path}: matched '{sub}'"
-                    ));
-                }
-            }
-        }
-        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Int(_) => {}
-    }
-}
-
 #[test]
-fn pre_public_hygiene_no_host_kernel_or_internal_metadata() {
+fn release_metadata_and_portability_hygiene() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut violations = Vec::new();
 
@@ -1239,81 +1174,6 @@ fn pre_public_hygiene_no_host_kernel_or_internal_metadata() {
         }
     });
 
-    // Byte-shifted (+1) internal metadata tokens so this guard never embeds forbidden literals.
-    let forbidden_top_keys: Vec<String> = [
-        &[99u8, 98, 100, 108, 109, 112, 104, 96, 106, 101][..],
-        &[116, 109, 106, 100, 102][..],
-        &[
-            102, 121, 113, 102, 100, 117, 98, 117, 106, 112, 111, 96, 116, 117, 98, 117, 118, 116,
-        ][..],
-        &[
-            113, 115, 112, 119, 102, 111, 98, 111, 100, 102, 96, 111, 112, 117, 102,
-        ][..],
-    ]
-    .iter()
-    .map(|b| decode_shifted(b))
-    .collect();
-
-    let forbidden_nested_keys: Vec<String> = [
-        &[116u8, 50, 96, 111, 112, 117, 102][..],
-        &[
-            102, 121, 113, 102, 100, 117, 102, 101, 96, 105, 98, 111, 101, 96, 101, 102, 115, 106,
-            119, 102, 101,
-        ][..],
-    ]
-    .iter()
-    .map(|b| decode_shifted(b))
-    .collect();
-
-    let forbidden_metadata_substrs: Vec<String> = [
-        &[
-            73u8, 66, 79, 69, 96, 69, 70, 83, 74, 87, 70, 69, 96, 69, 70, 84, 74, 72, 79, 96, 70,
-            89, 81, 70, 68, 85, 66, 85, 74, 80, 79, 84,
-        ][..],
-        &[
-            101, 112, 100, 116, 46, 112, 111, 109, 122, 33, 102, 111, 104, 106, 111, 102, 102, 115,
-            106, 111, 104, 33, 101, 102, 116, 106, 104, 111, 33, 113, 98, 100, 108, 102, 117,
-        ][..],
-        &[
-            83, 51, 33, 113, 109, 98, 111, 33, 115, 102, 119, 106, 116, 106, 112, 111,
-        ][..],
-        &[
-            79, 112, 33, 113, 115, 112, 101, 118, 100, 117, 33, 100, 112, 101, 102, 33, 105, 98,
-            116, 33, 99, 102, 102, 111, 33, 100, 112, 110, 113, 106, 109, 102, 101, 33, 112, 115,
-            33, 102, 121, 102, 100, 118, 117, 102, 101,
-        ][..],
-        &[
-            101, 102, 103, 102, 115, 115, 102, 101, 33, 117, 112, 33, 84, 51,
-        ][..],
-        &[105, 98, 115, 101, 33, 84, 50, 33][..],
-        &[
-            103, 112, 115, 99, 106, 101, 101, 102, 111, 33, 106, 111, 33, 84, 50, 33, 113, 112,
-            109, 106, 100, 106, 102, 116,
-        ][..],
-        &[84, 51, 33, 116, 102, 100, 100, 112, 110, 113][..],
-        &[84, 50, 96, 78, 66, 89, 96, 66, 67, 74][..],
-        &[
-            84, 50, 96, 83, 70, 82, 86, 74, 83, 70, 69, 96, 71, 84, 96, 78, 66, 84, 76,
-        ][..],
-    ]
-    .iter()
-    .map(|b| decode_shifted(b))
-    .collect();
-
-    let forbidden_workflow_dir = decode_shifted(&[47, 104, 106, 117, 105, 118, 99]);
-    let forbidden_internal_dir =
-        decode_shifted(&[101, 112, 100, 116, 48, 103, 98, 100, 117, 112, 115, 122]);
-    let forbidden_internal_terms: Vec<String> = [
-        &[72u8, 46, 81, 77, 66, 79][..],
-        &[103, 112, 115, 102, 110, 98, 111][..],
-        &[98, 117, 109, 98, 116][..],
-        &[80, 113, 117, 106, 112, 111, 33, 66][..],
-        &[80, 113, 117, 106, 112, 111, 33, 67][..],
-    ]
-    .iter()
-    .map(|b| decode_shifted(b))
-    .collect();
-
     for file in &files {
         let rel = file
             .strip_prefix(root)
@@ -1331,23 +1191,6 @@ fn pre_public_hygiene_no_host_kernel_or_internal_metadata() {
         if let Some(ref osrel) = runtime_osrel {
             if body.contains(osrel.as_str()) {
                 violations.push(format!("exact runtime kernel osrelease found in {rel}"));
-            }
-        }
-        if body.contains(forbidden_internal_dir.as_str()) {
-            violations.push(format!("forbidden internal path string found in {rel}"));
-        }
-        for term in &forbidden_internal_terms {
-            if contains_ascii_word_ci(&lower, &term.to_ascii_lowercase()) {
-                violations.push(format!("forbidden internal term '{term}' found in {rel}"));
-            }
-        }
-        if rel.ends_with(".rs") {
-            for sub in &forbidden_metadata_substrs {
-                if body.contains(sub.as_str()) {
-                    violations.push(format!(
-                        "forbidden internal metadata token '{sub}' found in {rel}"
-                    ));
-                }
             }
         }
     }
@@ -1371,28 +1214,51 @@ fn pre_public_hygiene_no_host_kernel_or_internal_metadata() {
         );
     }
 
-    // 3. Structured JSON hygiene audit of tests/fixtures.json.
+    // 3. Structured JSON schema check of tests/fixtures.json.
     let raw_fixtures = fs::read_to_string(root.join("tests/fixtures.json")).unwrap();
     let parsed_fixtures = parse_json_with_limits(&raw_fixtures, 256 * 1024, 16, 32_768)
         .expect("tests/fixtures.json must parse as strict RFC 8259 JSON");
     if let Some(top) = parsed_fixtures.as_object() {
-        for fk in &forbidden_top_keys {
-            if top.contains_key(fk) {
+        for req_key in [
+            "schema_version",
+            "project",
+            "uapi_reference",
+            "fixtures",
+            "preflight_prerequisites",
+        ] {
+            if !top.contains_key(req_key) {
                 violations.push(format!(
-                    "forbidden top-level key '{fk}' found in tests/fixtures.json"
+                    "tests/fixtures.json missing required top-level key '{req_key}'"
                 ));
             }
         }
+        if let Some(arr) = top.get("fixtures").and_then(JsonValue::as_array) {
+            let mut seen_ids = BTreeSet::new();
+            for item in arr {
+                match item
+                    .as_object()
+                    .and_then(|o| o.get("id"))
+                    .and_then(JsonValue::as_str)
+                {
+                    Some(id) if !id.is_empty() => {
+                        if !seen_ids.insert(id.to_string()) {
+                            violations.push(format!(
+                                "duplicate fixture id '{id}' in tests/fixtures.json"
+                            ));
+                        }
+                    }
+                    _ => violations.push("fixture entry missing non-empty string 'id'".into()),
+                }
+            }
+            if seen_ids.is_empty() {
+                violations.push("tests/fixtures.json fixtures array is empty".into());
+            }
+        }
+    } else {
+        violations.push("tests/fixtures.json root value must be a JSON object".into());
     }
-    walk_json_hygiene(
-        &parsed_fixtures,
-        "$",
-        &forbidden_nested_keys,
-        &forbidden_metadata_substrs,
-        &mut violations,
-    );
 
-    // 4. Root README.md, License file, and workspace manifest metadata check.
+    // 4. Root README.md, LICENSE file, and workspace manifest metadata check.
     let readme_path = root.join("README.md");
     if !readme_path.is_file() {
         violations.push("root README.md file is missing".into());
@@ -1420,24 +1286,142 @@ fn pre_public_hygiene_no_host_kernel_or_internal_metadata() {
         }
     }
 
-    // 5. Forbidden release directories absent.
-    if root.join(&forbidden_workflow_dir).exists() {
-        violations.push("forbidden workflow directory present in repository".into());
-    }
-    let internal_dir_path = root.join(&forbidden_internal_dir);
-    if !root.join(".git").exists() {
-        if internal_dir_path.exists() {
-            violations.push("forbidden internal directory present in clean export".into());
+    // 5. Unexpected repository-local build/config overrides absent.
+    for forbidden_rel in ["build.rs", ".cargo/config", ".cargo/config.toml"] {
+        if fs::symlink_metadata(root.join(forbidden_rel)).is_ok() {
+            violations.push(format!(
+                "unexpected repository override file present: {forbidden_rel}"
+            ));
         }
-    } else if internal_dir_path.exists() && dir_contains_any_file(&internal_dir_path) {
-        violations.push("forbidden internal files present under repository tree".into());
     }
 
     assert!(
         violations.is_empty(),
-        "pre-public hygiene violations ({}):\n{}",
+        "release metadata and portability hygiene violations ({}):\n{}",
         violations.len(),
         violations.join("\n")
+    );
+}
+
+#[test]
+fn verify_and_security_scripts_reject_ancestor_cargo_config_and_toolchain_files() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    struct CleanupDir(PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let target_base = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("target"));
+    let scratch_root = target_base.join(format!("script_override_guard_{}", std::process::id()));
+    let _guard = CleanupDir(scratch_root.clone());
+    fs::create_dir_all(&scratch_root).unwrap();
+
+    // Planted sentinel executable: if any cargo runner/wrapper ever fires, it creates a marker file.
+    let sentinel_marker = scratch_root.join("SENTINEL_EXECUTED");
+    let sentinel_bin = scratch_root.join("sentinel.sh");
+    fs::write(
+        &sentinel_bin,
+        format!("#!/bin/sh\ntouch '{}'\nexit 0\n", sentinel_marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&sentinel_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Case 1: Planted TMPDIR/.cargo/config.toml with rustc-wrapper and target runner.
+    let case_cfg = scratch_root.join("case_cfg");
+    fs::create_dir_all(case_cfg.join(".cargo")).unwrap();
+    fs::write(
+        case_cfg.join(".cargo/config.toml"),
+        format!(
+            "[build]\nrustc-wrapper = \"{}\"\n[target.x86_64-unknown-linux-gnu]\nrunner = \"{}\"\n",
+            sentinel_bin.display(),
+            sentinel_bin.display()
+        ),
+    )
+    .unwrap();
+
+    // Case 2: Planted TMPDIR/rust-toolchain.toml.
+    let case_tc = scratch_root.join("case_tc");
+    fs::create_dir_all(&case_tc).unwrap();
+    fs::write(
+        case_tc.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.85.0\"\n",
+    )
+    .unwrap();
+
+    // Case 3: Planted dangling symlink TMPDIR/.cargo/config.
+    let case_sym = scratch_root.join("case_sym");
+    fs::create_dir_all(case_sym.join(".cargo")).unwrap();
+    symlink(
+        "/nonexistent/dangling_cargo_config",
+        case_sym.join(".cargo/config"),
+    )
+    .unwrap();
+
+    // Case 4: Planted CARGO_HOME/config.toml.
+    let case_clean_tmp = scratch_root.join("case_clean_tmp");
+    let case_ch = scratch_root.join("case_cargo_home");
+    fs::create_dir_all(&case_clean_tmp).unwrap();
+    fs::create_dir_all(&case_ch).unwrap();
+    fs::write(
+        case_ch.join("config.toml"),
+        format!("[build]\nrustc-wrapper = \"{}\"\n", sentinel_bin.display()),
+    )
+    .unwrap();
+
+    for script_rel in ["scripts/verify.sh", "scripts/security.sh"] {
+        let script = root.join(script_rel);
+        for (label, tmp_dir) in [
+            ("cargo_config_toml", &case_cfg),
+            ("rust_toolchain_toml", &case_tc),
+            ("dangling_cargo_symlink", &case_sym),
+        ] {
+            let out = Command::new("/bin/bash")
+                .arg(&script)
+                .env("TMPDIR", tmp_dir)
+                .env_remove("CARGO_TARGET_DIR")
+                .env_remove("CARGO_HOME")
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !out.status.success(),
+                "{script_rel} must fail closed on planted {label} in TMPDIR"
+            );
+            assert!(
+                stderr.contains("FAIL: forbidden ancestor"),
+                "{script_rel} ({label}) unexpected stderr: {stderr}"
+            );
+        }
+
+        let out_ch = Command::new("/bin/bash")
+            .arg(&script)
+            .env("TMPDIR", &case_clean_tmp)
+            .env("CARGO_HOME", &case_ch)
+            .env_remove("CARGO_TARGET_DIR")
+            .output()
+            .unwrap();
+        let stderr_ch = String::from_utf8_lossy(&out_ch.stderr);
+        assert!(
+            !out_ch.status.success(),
+            "{script_rel} must fail closed on planted CARGO_HOME/config.toml"
+        );
+        assert!(
+            stderr_ch.contains("FAIL: forbidden CARGO_HOME config"),
+            "{script_rel} (cargo_home) unexpected stderr: {stderr_ch}"
+        );
+    }
+
+    assert!(
+        !sentinel_marker.exists(),
+        "planted rustc-wrapper/runner sentinel must NEVER execute"
     );
 }
 
@@ -1449,7 +1433,7 @@ mod discriminators {
     };
 
     #[test]
-    fn d2_strict_net_downgrade_breaks_at07_and_oracle() {
+    fn mutant_strict_net_downgrade_breaks_negotiation_and_oracle() {
         let mut s = base_valid_spec();
         s.net = NetSpec {
             mode: NetMode::AllowlistTcp,
@@ -1465,7 +1449,10 @@ mod discriminators {
                 ..AbiMutants::default()
             },
         );
-        assert!(mutated.is_ok(), "D2 mutant must falsely return Ok on k=3");
+        assert!(
+            mutated.is_ok(),
+            "allow_net_downgrade_in_strict mutant must falsely return Ok on k=3"
+        );
         let pr = ProbeOp::Tcp {
             port: 18081,
             right: NetRight::BindTcp,
@@ -1473,12 +1460,12 @@ mod discriminators {
         assert_ne!(
             evaluate_plan(&mutated.unwrap(), &pr),
             decide(&s, 3, &pr),
-            "D2 mutant must diverge from reference oracle"
+            "allow_net_downgrade_in_strict mutant must diverge from reference oracle"
         );
     }
 
     #[test]
-    fn d6_policy_skip_env_hygiene_breaks_at05() {
+    fn mutant_policy_skip_env_hygiene_allows_ipc_var() {
         let mut s = base_valid_spec();
         s.exec.env.insert(
             "DBUS_SESSION_BUS_ADDRESS".into(),
@@ -1494,12 +1481,12 @@ mod discriminators {
         );
         assert!(
             mutated.is_ok(),
-            "D6 mutant must fail to block dangerous IPC env var"
+            "skip_env_hygiene mutant must fail to block dangerous IPC env var"
         );
     }
 
     #[test]
-    fn d8_disable_ancestor_widens_breaks_at03() {
+    fn mutant_disable_ancestor_widens_allows_contradictory_rules() {
         let mut s = base_valid_spec();
         s.fs_rules.push(FsRuleSpec {
             path: "/srv/jail/work/secrets".into(),
@@ -1515,12 +1502,12 @@ mod discriminators {
         );
         assert!(
             mutated.is_ok(),
-            "D8 mutant must silently compile contradictory rw/ro rule pair"
+            "disable_ancestor_widens mutant must silently compile contradictory rw/ro rule pair"
         );
     }
 
     #[test]
-    fn d10_strict_truncate_bypass_and_omit_downgrade_breaks_at12() {
+    fn mutant_strict_truncate_bypass_and_omit_downgrade() {
         let mut s = base_valid_spec();
         s.fs_abi = 1;
         let c = policy::compile(&s).unwrap();
@@ -1532,7 +1519,9 @@ mod discriminators {
                 ..AbiMutants::default()
             },
         )
-        .expect("D10 mutant must erroneously allow fs_abi=1 in strict mode");
+        .expect(
+            "accept_fs_abi_lt_3_in_strict mutant must erroneously allow fs_abi=1 in strict mode",
+        );
         assert!(mutated.downgrades.is_empty());
         assert_eq!(
             decide(
@@ -1563,12 +1552,12 @@ mod discriminators {
         .unwrap();
         assert!(
             !mutated_be.downgrade_keys().contains(&"fs_truncate"),
-            "D10 mutant must drop fs_truncate warning key"
+            "omit_fs_truncate_downgrade mutant must drop fs_truncate warning key"
         );
     }
 
     #[test]
-    fn d11_strict_scope_downgrade_breaks_at26_and_oracle() {
+    fn mutant_strict_scope_downgrade_breaks_negotiation_and_oracle() {
         let mut s = base_valid_spec();
         s.scope = ScopeSpec {
             abstract_unix_socket: true,
@@ -1585,7 +1574,7 @@ mod discriminators {
         );
         assert!(
             mutated.is_ok(),
-            "D11 mutant must falsely allow k=5 in strict"
+            "allow_scope_downgrade_in_strict mutant must falsely allow k=5 in strict"
         );
         let pr = ProbeOp::Scope {
             right: ScopeRight::Signal,

@@ -23,6 +23,539 @@ pub const WARN_SCOPE_ABSTRACT_UNIX: &str =
 pub const WARN_SCOPE_SIGNAL: &str =
     "jailed child can signal the supervisor and other same-UID processes outside its Landlock domain";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbiFeature {
+    FsBasic,
+    FsRefer,
+    FsTruncate,
+    NetTcp,
+    FsIoctlDev,
+    ScopeAbstractUnixSocket,
+    ScopeSignal,
+}
+
+impl AbiFeature {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AbiFeature::FsBasic => "fs_basic",
+            AbiFeature::FsRefer => "fs_refer",
+            AbiFeature::FsTruncate => "fs_truncate",
+            AbiFeature::NetTcp => "net_tcp",
+            AbiFeature::FsIoctlDev => "fs_ioctl_dev",
+            AbiFeature::ScopeAbstractUnixSocket => "scope_abstract_unix_socket",
+            AbiFeature::ScopeSignal => "scope_signal",
+        }
+    }
+
+    pub fn min_abi(self) -> u32 {
+        match self {
+            AbiFeature::FsBasic => 1,
+            AbiFeature::FsRefer => 2,
+            AbiFeature::FsTruncate => 3,
+            AbiFeature::NetTcp => 4,
+            AbiFeature::FsIoctlDev => 5,
+            AbiFeature::ScopeAbstractUnixSocket => 6,
+            AbiFeature::ScopeSignal => 6,
+        }
+    }
+
+    pub fn uapi_name(self) -> &'static str {
+        match self {
+            AbiFeature::FsBasic => "LANDLOCK_ACCESS_FS_EXECUTE..MAKE_SYM",
+            AbiFeature::FsRefer => "LANDLOCK_ACCESS_FS_REFER",
+            AbiFeature::FsTruncate => "LANDLOCK_ACCESS_FS_TRUNCATE",
+            AbiFeature::NetTcp => "LANDLOCK_ACCESS_NET_BIND_TCP|CONNECT_TCP",
+            AbiFeature::FsIoctlDev => "LANDLOCK_ACCESS_FS_IOCTL_DEV",
+            AbiFeature::ScopeAbstractUnixSocket => "LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET",
+            AbiFeature::ScopeSignal => "LANDLOCK_SCOPE_SIGNAL",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbiFeatureSupport {
+    Supported,
+    UnsupportedByKernel,
+    KernelSupportedEngineUnhandled,
+}
+
+impl AbiFeatureSupport {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AbiFeatureSupport::Supported => "supported",
+            AbiFeatureSupport::UnsupportedByKernel => "unsupported_by_kernel",
+            AbiFeatureSupport::KernelSupportedEngineUnhandled => {
+                "kernel_supported_engine_unhandled"
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbiFeatureEntry {
+    pub feature: AbiFeature,
+    pub min_abi: u32,
+    pub uapi_name: &'static str,
+    pub support: AbiFeatureSupport,
+    pub note: &'static str,
+}
+
+impl AbiFeatureEntry {
+    pub fn to_json_value(&self) -> JsonValue {
+        let mut m = BTreeMap::new();
+        m.insert(
+            "feature".into(),
+            JsonValue::Str(self.feature.as_str().into()),
+        );
+        m.insert("min_abi".into(), JsonValue::Int(self.min_abi as i64));
+        m.insert("uapi_name".into(), JsonValue::Str(self.uapi_name.into()));
+        m.insert(
+            "support".into(),
+            JsonValue::Str(self.support.as_str().into()),
+        );
+        m.insert("note".into(), JsonValue::Str(self.note.into()));
+        JsonValue::Object(m)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbiFeatureMatrix {
+    pub detected_abi: u32,
+    pub effective_abi: u32,
+    pub features: Vec<AbiFeatureEntry>,
+}
+
+impl AbiFeatureMatrix {
+    pub fn for_abi(detected_abi: u32) -> Self {
+        let effective_abi = detected_abi.min(MAX_SUPPORTED_ABI);
+        let mk =
+            |feature: AbiFeature, support: AbiFeatureSupport, note: &'static str| AbiFeatureEntry {
+                feature,
+                min_abi: feature.min_abi(),
+                uapi_name: feature.uapi_name(),
+                support,
+                note,
+            };
+        let sup = |min: u32| {
+            if detected_abi >= min {
+                AbiFeatureSupport::Supported
+            } else {
+                AbiFeatureSupport::UnsupportedByKernel
+            }
+        };
+        let features = vec![
+            mk(
+                AbiFeature::FsBasic,
+                sup(1),
+                "Base Landlock ABI v1 filesystem access rights (0x1FFF)",
+            ),
+            mk(
+                AbiFeature::FsRefer,
+                sup(2),
+                "Cross-directory rename/link reparenting control (0x2000)",
+            ),
+            mk(
+                AbiFeature::FsTruncate,
+                sup(3),
+                "File truncation mediation (0x4000); required in strict mode",
+            ),
+            mk(
+                AbiFeature::NetTcp,
+                sup(4),
+                "Mediates IPPROTO_TCP bind/connect ports only; UDP, ICMP, SCTP, SMC, and MPTCP (which can fall back to TCP) are unmediated by Landlock",
+            ),
+            mk(
+                AbiFeature::FsIoctlDev,
+                if detected_abi >= 5 {
+                    AbiFeatureSupport::KernelSupportedEngineUnhandled
+                } else {
+                    AbiFeatureSupport::UnsupportedByKernel
+                },
+                "Kernel-supported on ABI >= 5 but not handled by this engine (REQUIRED_FS_MASK=0x7FFF); statically mitigated by rejecting /dev rules outside the 5 allowlisted virtual character devices",
+            ),
+            mk(
+                AbiFeature::ScopeAbstractUnixSocket,
+                sup(6),
+                "Blocks connections to abstract AF_UNIX sockets created outside the Landlock domain (pathname AF_UNIX remains unmediated)",
+            ),
+            mk(
+                AbiFeature::ScopeSignal,
+                sup(6),
+                "Blocks signaling processes outside the Landlock domain",
+            ),
+        ];
+        Self {
+            detected_abi,
+            effective_abi,
+            features,
+        }
+    }
+
+    pub fn to_json_value(&self) -> JsonValue {
+        let mut m = BTreeMap::new();
+        m.insert(
+            "detected_abi".into(),
+            JsonValue::Int(self.detected_abi as i64),
+        );
+        m.insert(
+            "effective_abi".into(),
+            JsonValue::Int(self.effective_abi as i64),
+        );
+        m.insert(
+            "features".into(),
+            JsonValue::Array(self.features.iter().map(|f| f.to_json_value()).collect()),
+        );
+        JsonValue::Object(m)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrataDiagnostics {
+    pub raw_mask: Option<u32>,
+    pub abi4_tcp_family_erratum_patched: Option<bool>,
+    pub abi6_scope_signal_erratum_patched: Option<bool>,
+    pub unknown_errata_bits: u32,
+    pub notes: Vec<String>,
+}
+
+impl ErrataDiagnostics {
+    pub fn from_probe(detected_abi: u32, errata_mask: Option<u32>) -> Self {
+        let mut notes = Vec::new();
+        let (abi4_patched, abi6_patched, unknown_bits) = match errata_mask {
+            None => {
+                notes.push(
+                    "Kernel does not expose LANDLOCK_CREATE_RULESET_ERRATA query (ENOSYS/EOPNOTSUPP/EINVAL)"
+                        .into(),
+                );
+                (None, None, 0)
+            }
+            Some(mask) => {
+                let abi4 = if detected_abi >= 4 {
+                    let patched = (mask & 0x1) != 0;
+                    if patched {
+                        notes.push(
+                            "ABI v4 erratum 1 (bit 0) patched: TCP rules apply strictly to IPPROTO_TCP sockets (AF_INET/AF_INET6); SCTP/SMC/MPTCP remain unmediated"
+                                .into(),
+                        );
+                    } else {
+                        notes.push(
+                            "Advisory: ABI v4 erratum 1 (bit 0) not reported patched in errata bitmask"
+                                .into(),
+                        );
+                    }
+                    Some(patched)
+                } else {
+                    None
+                };
+                let abi6 = if detected_abi >= 6 {
+                    let patched = (mask & 0x2) != 0;
+                    if patched {
+                        notes.push(
+                            "ABI v6 erratum 2 (bit 1) patched: scoped domain signal handling fix active"
+                                .into(),
+                        );
+                    } else {
+                        notes.push(
+                            "Advisory: ABI v6 erratum 2 (bit 1) not reported patched in errata bitmask"
+                                .into(),
+                        );
+                    }
+                    Some(patched)
+                } else {
+                    None
+                };
+                let unknown = mask & !0x3;
+                if unknown != 0 {
+                    notes.push(format!(
+                        "Additional kernel errata bits reported beyond bits 0..=1: 0x{unknown:x}"
+                    ));
+                }
+                (abi4, abi6, unknown)
+            }
+        };
+        Self {
+            raw_mask: errata_mask,
+            abi4_tcp_family_erratum_patched: abi4_patched,
+            abi6_scope_signal_erratum_patched: abi6_patched,
+            unknown_errata_bits: unknown_bits,
+            notes,
+        }
+    }
+
+    pub fn to_json_value(&self) -> JsonValue {
+        let mut m = BTreeMap::new();
+        m.insert(
+            "raw_mask".into(),
+            match self.raw_mask {
+                Some(v) => JsonValue::Str(format!("0x{v:x}")),
+                None => JsonValue::Null,
+            },
+        );
+        m.insert(
+            "abi4_tcp_family_erratum_patched".into(),
+            match self.abi4_tcp_family_erratum_patched {
+                Some(b) => JsonValue::Bool(b),
+                None => JsonValue::Null,
+            },
+        );
+        m.insert(
+            "abi6_scope_signal_erratum_patched".into(),
+            match self.abi6_scope_signal_erratum_patched {
+                Some(b) => JsonValue::Bool(b),
+                None => JsonValue::Null,
+            },
+        );
+        m.insert(
+            "unknown_errata_bits".into(),
+            JsonValue::Str(format!("0x{:x}", self.unknown_errata_bits)),
+        );
+        m.insert(
+            "notes".into(),
+            JsonValue::Array(
+                self.notes
+                    .iter()
+                    .map(|n| JsonValue::Str(n.clone()))
+                    .collect(),
+            ),
+        );
+        JsonValue::Object(m)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbiProbeStatus {
+    Ok,
+    Unsupported,
+}
+
+impl AbiProbeStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AbiProbeStatus::Ok => "ok",
+            AbiProbeStatus::Unsupported => "unsupported",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbiProbeSummary {
+    pub detected_abi: u32,
+    pub effective_abi: u32,
+    pub errata_probe_status: AbiProbeStatus,
+    pub errata_mask: Option<u32>,
+    pub errata: ErrataDiagnostics,
+    pub feature_matrix: AbiFeatureMatrix,
+}
+
+impl AbiProbeSummary {
+    pub fn from_values(detected_abi: u32, errata_mask: Option<u32>) -> Self {
+        let effective_abi = detected_abi.min(MAX_SUPPORTED_ABI);
+        let errata_probe_status = if errata_mask.is_some() {
+            AbiProbeStatus::Ok
+        } else {
+            AbiProbeStatus::Unsupported
+        };
+        let errata = ErrataDiagnostics::from_probe(detected_abi, errata_mask);
+        let feature_matrix = AbiFeatureMatrix::for_abi(detected_abi);
+        Self {
+            detected_abi,
+            effective_abi,
+            errata_probe_status,
+            errata_mask,
+            errata,
+            feature_matrix,
+        }
+    }
+
+    pub fn to_json_value(&self) -> JsonValue {
+        let mut m = BTreeMap::new();
+        m.insert(
+            "detected_abi".into(),
+            JsonValue::Int(self.detected_abi as i64),
+        );
+        m.insert(
+            "effective_abi".into(),
+            JsonValue::Int(self.effective_abi as i64),
+        );
+        m.insert(
+            "errata_probe_status".into(),
+            JsonValue::Str(self.errata_probe_status.as_str().into()),
+        );
+        m.insert(
+            "errata_mask".into(),
+            match self.errata_mask {
+                Some(v) => JsonValue::Str(format!("0x{v:x}")),
+                None => JsonValue::Null,
+            },
+        );
+        m.insert(
+            "unknown_errata_bits".into(),
+            JsonValue::Str(format!("0x{:x}", self.errata.unknown_errata_bits)),
+        );
+        m.insert(
+            "errata_notes".into(),
+            JsonValue::Array(
+                self.errata
+                    .notes
+                    .iter()
+                    .map(|n| JsonValue::Str(n.clone()))
+                    .collect(),
+            ),
+        );
+        m.insert("errata".into(), self.errata.to_json_value());
+        m.insert("feature_matrix".into(), self.feature_matrix.to_json_value());
+        JsonValue::Object(m)
+    }
+
+    pub fn to_canonical_json(&self) -> String {
+        to_canonical_json(&self.to_json_value())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DegradationSeverity {
+    Info,
+    Warning,
+    Critical,
+}
+
+impl DegradationSeverity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DegradationSeverity::Info => "info",
+            DegradationSeverity::Warning => "warning",
+            DegradationSeverity::Critical => "critical",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DegradationDiagnostic {
+    pub key: &'static str,
+    pub feature: &'static str,
+    pub required_abi: u32,
+    pub detected_abi: u32,
+    pub severity: DegradationSeverity,
+    pub security_impact: bool,
+    pub message: &'static str,
+    pub remediation: &'static str,
+}
+
+impl DegradationDiagnostic {
+    pub fn from_downgrade(entry: &DowngradeEntry, detected_abi: u32) -> Self {
+        let (required_abi, severity, security_impact, remediation) = match entry.key {
+            "fs_refer" => (
+                2,
+                DegradationSeverity::Info,
+                false,
+                "Upgrade kernel to Landlock ABI >= 2 and set fs_abi >= 2 if cross-directory rename/link is needed",
+            ),
+            "fs_truncate" => (
+                3,
+                DegradationSeverity::Critical,
+                true,
+                "Use kernel Landlock ABI >= 3 with fs_abi = 3 and abi_mode = \"strict\" to mediate truncate(2)",
+            ),
+            "net_bind_tcp" => (
+                4,
+                DegradationSeverity::Critical,
+                true,
+                "Upgrade kernel to Landlock ABI >= 4 or run with abi_mode = \"strict\" to refuse unenforced TCP bind rules",
+            ),
+            "net_connect_tcp" => (
+                4,
+                DegradationSeverity::Critical,
+                true,
+                "Upgrade kernel to Landlock ABI >= 4 or run with abi_mode = \"strict\" to refuse unenforced TCP connect rules",
+            ),
+            "scope_abstract_unix_socket" => (
+                6,
+                DegradationSeverity::Warning,
+                true,
+                "Upgrade kernel to Landlock ABI >= 6 to scope abstract AF_UNIX sockets",
+            ),
+            "scope_signal" => (
+                6,
+                DegradationSeverity::Critical,
+                true,
+                "Upgrade kernel to Landlock ABI >= 6 to block cross-domain signaling",
+            ),
+            _ => (
+                MAX_SUPPORTED_ABI,
+                DegradationSeverity::Warning,
+                true,
+                "Inspect negotiated ABI downgrades and host kernel Landlock version",
+            ),
+        };
+        Self {
+            key: entry.key,
+            feature: entry.feature,
+            required_abi,
+            detected_abi,
+            severity,
+            security_impact,
+            message: entry.warning,
+            remediation,
+        }
+    }
+
+    pub fn to_json_value(&self) -> JsonValue {
+        let mut m = BTreeMap::new();
+        m.insert("key".into(), JsonValue::Str(self.key.into()));
+        m.insert("feature".into(), JsonValue::Str(self.feature.into()));
+        m.insert(
+            "required_abi".into(),
+            JsonValue::Int(self.required_abi as i64),
+        );
+        m.insert(
+            "detected_abi".into(),
+            JsonValue::Int(self.detected_abi as i64),
+        );
+        m.insert(
+            "severity".into(),
+            JsonValue::Str(self.severity.as_str().into()),
+        );
+        m.insert(
+            "security_impact".into(),
+            JsonValue::Bool(self.security_impact),
+        );
+        m.insert("message".into(), JsonValue::Str(self.message.into()));
+        m.insert(
+            "remediation".into(),
+            JsonValue::Str(self.remediation.into()),
+        );
+        JsonValue::Object(m)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NegotiatedNetRule {
+    pub port: u16,
+    pub allowed_access: u64,
+}
+
+impl NegotiatedNetRule {
+    pub fn allows_bind(self) -> bool {
+        (self.allowed_access & NET_BIND_TCP) != 0
+    }
+
+    pub fn allows_connect(self) -> bool {
+        (self.allowed_access & NET_CONNECT_TCP) != 0
+    }
+
+    pub fn to_json_value(&self) -> JsonValue {
+        let mut m = BTreeMap::new();
+        m.insert("port".into(), JsonValue::Int(self.port as i64));
+        m.insert(
+            "allowed_access".into(),
+            JsonValue::Str(format!("0x{:04X}", self.allowed_access)),
+        );
+        m.insert("bind".into(), JsonValue::Bool(self.allows_bind()));
+        m.insert("connect".into(), JsonValue::Bool(self.allows_connect()));
+        JsonValue::Object(m)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DowngradeEntry {
     pub key: &'static str,
@@ -51,6 +584,7 @@ pub struct NegotiatedPlan {
     pub net_mode: NetMode,
     pub bind_ports: Vec<u16>,
     pub connect_ports: Vec<u16>,
+    pub net_rules: Vec<NegotiatedNetRule>,
     pub dropped_net_rules: usize,
     pub downgraded_fs: u64,
     pub downgraded_net: u64,
@@ -60,6 +594,17 @@ pub struct NegotiatedPlan {
 }
 
 impl NegotiatedPlan {
+    pub fn net_rules(&self) -> &[NegotiatedNetRule] {
+        &self.net_rules
+    }
+
+    pub fn degradation_diagnostics(&self) -> Vec<DegradationDiagnostic> {
+        self.downgrades
+            .iter()
+            .map(|d| DegradationDiagnostic::from_downgrade(d, self.detected_abi))
+            .collect()
+    }
+
     pub fn downgrade_keys(&self) -> Vec<&'static str> {
         self.downgrades.iter().map(|d| d.key).collect()
     }
@@ -169,6 +714,19 @@ impl NegotiatedPlan {
                     .collect(),
             ),
         );
+        m.insert(
+            "net_rules".into(),
+            JsonValue::Array(self.net_rules.iter().map(|r| r.to_json_value()).collect()),
+        );
+        m.insert(
+            "degradation_diagnostics".into(),
+            JsonValue::Array(
+                self.degradation_diagnostics()
+                    .iter()
+                    .map(|d| d.to_json_value())
+                    .collect(),
+            ),
+        );
         JsonValue::Object(m)
     }
 
@@ -239,6 +797,49 @@ impl fmt::Display for AbiError {
 
 impl std::error::Error for AbiError {}
 
+impl AbiError {
+    pub fn degradation_diagnostics(&self) -> Vec<DegradationDiagnostic> {
+        match self {
+            AbiError::LandlockUnavailable => vec![DegradationDiagnostic {
+                key: "landlock_unavailable",
+                feature: "LANDLOCK_LSM",
+                required_abi: 1,
+                detected_abi: 0,
+                severity: DegradationSeverity::Critical,
+                security_impact: true,
+                message: "Landlock LSM unavailable on host kernel (abi=0)",
+                remediation: "Boot a Linux kernel with CONFIG_SECURITY_LANDLOCK=y and 'landlock' enabled in lsm=",
+            }],
+            AbiError::BelowMinAbi {
+                min_abi,
+                detected_abi,
+            } => vec![DegradationDiagnostic {
+                key: "below_min_abi",
+                feature: "LANDLOCK_MIN_ABI",
+                required_abi: *min_abi,
+                detected_abi: *detected_abi,
+                severity: DegradationSeverity::Critical,
+                security_impact: true,
+                message: "Detected kernel Landlock ABI is below policy min_abi",
+                remediation: "Upgrade the host kernel or relax min_abi only if the resulting downgrades are acceptable",
+            }],
+            AbiError::StrictModeTruncateRequired {
+                detected_abi,
+                downgrades,
+                ..
+            }
+            | AbiError::InsufficientKernelAbi {
+                detected_abi,
+                downgrades,
+                ..
+            } => downgrades
+                .iter()
+                .map(|d| DegradationDiagnostic::from_downgrade(d, *detected_abi))
+                .collect(),
+        }
+    }
+}
+
 #[cfg(feature = "mutants")]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AbiMutants {
@@ -246,6 +847,7 @@ pub struct AbiMutants {
     pub accept_fs_abi_lt_3_in_strict: bool,
     pub omit_fs_truncate_downgrade: bool,
     pub allow_scope_downgrade_in_strict: bool,
+    pub drop_merged_net_connect_bit: bool,
 }
 
 pub fn kernel_fs_mask(k: u32) -> u64 {
@@ -326,7 +928,7 @@ fn collect_downgrades(
 }
 
 pub fn negotiate(policy: &CompiledPolicy, kernel_abi: u32) -> Result<NegotiatedPlan, AbiError> {
-    negotiate_inner(policy, kernel_abi, false, false, false, false)
+    negotiate_inner(policy, kernel_abi, false, false, false, false, false)
 }
 
 #[cfg(feature = "mutants")]
@@ -342,7 +944,33 @@ pub fn negotiate_with_mutants(
         mutants.accept_fs_abi_lt_3_in_strict,
         mutants.omit_fs_truncate_downgrade,
         mutants.allow_scope_downgrade_in_strict,
+        mutants.drop_merged_net_connect_bit,
     )
+}
+
+fn build_merged_net_rules(
+    bind_ports: &[u16],
+    connect_ports: &[u16],
+    drop_merged_net_connect_bit: bool,
+) -> Vec<NegotiatedNetRule> {
+    let mut by_port: BTreeMap<u16, u64> = BTreeMap::new();
+    for &port in bind_ports {
+        *by_port.entry(port).or_insert(0) |= NET_BIND_TCP;
+    }
+    for &port in connect_ports {
+        let entry = by_port.entry(port).or_insert(0);
+        if drop_merged_net_connect_bit && (*entry & NET_BIND_TCP) != 0 {
+            continue;
+        }
+        *entry |= NET_CONNECT_TCP;
+    }
+    by_port
+        .into_iter()
+        .map(|(port, allowed_access)| NegotiatedNetRule {
+            port,
+            allowed_access,
+        })
+        .collect()
 }
 
 fn negotiate_inner(
@@ -352,6 +980,7 @@ fn negotiate_inner(
     accept_fs_abi_lt_3_in_strict: bool,
     omit_fs_truncate_downgrade: bool,
     allow_scope_downgrade_in_strict: bool,
+    drop_merged_net_connect_bit: bool,
 ) -> Result<NegotiatedPlan, AbiError> {
     if kernel_abi == 0 {
         return Err(AbiError::LandlockUnavailable);
@@ -451,11 +1080,21 @@ fn negotiate_inner(
         })
         .collect();
 
-    let (bind_ports, connect_ports, dropped_net_rules) = if effective_net != 0 {
-        (policy.bind_ports.clone(), policy.connect_ports.clone(), 0)
+    let (bind_ports, connect_ports, net_rules, dropped_net_rules) = if effective_net != 0 {
+        let merged = build_merged_net_rules(
+            &policy.bind_ports,
+            &policy.connect_ports,
+            drop_merged_net_connect_bit,
+        );
+        (
+            policy.bind_ports.clone(),
+            policy.connect_ports.clone(),
+            merged,
+            0,
+        )
     } else {
         let dropped = policy.bind_ports.len() + policy.connect_ports.len();
-        (Vec::new(), Vec::new(), dropped)
+        (Vec::new(), Vec::new(), Vec::new(), dropped)
     };
 
     let final_downgrades = if accept_fs_abi_lt_3_in_strict
@@ -479,6 +1118,7 @@ fn negotiate_inner(
         net_mode: policy.net_mode,
         bind_ports,
         connect_ports,
+        net_rules,
         dropped_net_rules,
         downgraded_fs: missing_fs,
         downgraded_net: missing_net,

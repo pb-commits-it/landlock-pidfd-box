@@ -76,7 +76,7 @@ impl SpawnedChild {
     }
 }
 
-/// Models the child gate-pipe read loop used in the opt-in `clone3` ENOSYS fallback (`FX-18e`).
+/// Models the child gate-pipe read loop used in the opt-in `clone3` ENOSYS fallback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FallbackGateAction {
     ProceedToStage1,
@@ -93,6 +93,22 @@ pub fn evaluate_fallback_gate_read(reads: &[Result<usize, i32>]) -> FallbackGate
         }
     }
     FallbackGateAction::Exit126WithoutExecve
+}
+
+pub fn probe_landlock_abi() -> Result<u32, i32> {
+    match linux::landlock_ruleset_query(LANDLOCK_CREATE_RULESET_VERSION) {
+        Ok(v) => Ok(v),
+        Err(e) if e == ENOSYS || e == EOPNOTSUPP => Ok(0),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn probe_landlock_errata() -> Result<Option<u32>, i32> {
+    match linux::landlock_ruleset_query(LANDLOCK_CREATE_RULESET_ERRATA) {
+        Ok(mask) => Ok(Some(mask)),
+        Err(e) if e == ENOSYS || e == EOPNOTSUPP || e == EINVAL => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 pub fn parse_kernel_ge_6_9(osrelease: &str) -> bool {
@@ -142,6 +158,9 @@ pub trait SysOps {
     fn kill_pid(&self, pid: i32, sig: i32) -> Result<(), i32>;
     fn kill_pgid(&self, pgid: i32, sig: i32) -> Result<(), i32>;
     fn waitid_pidfd(&self, pidfd: &SysFd) -> Result<SigInfo, i32>;
+    fn waitid_pidfd_with_rusage(&self, _pidfd: &SysFd) -> Result<(SigInfo, RUsage), i32> {
+        Err(ENOSYS)
+    }
     fn close_fd(&self, fd: SysFd);
     fn now_ms(&self) -> u64;
 }
@@ -353,6 +372,10 @@ impl SysOps for LinuxSysOps {
     }
 
     fn waitid_pidfd(&self, pidfd: &SysFd) -> Result<SigInfo, i32> {
+        linux::waitid_pidfd_raw(real_raw_fd(pidfd)?).map(|(info, _)| info)
+    }
+
+    fn waitid_pidfd_with_rusage(&self, pidfd: &SysFd) -> Result<(SigInfo, RUsage), i32> {
         linux::waitid_pidfd_raw(real_raw_fd(pidfd)?)
     }
 
@@ -365,7 +388,7 @@ impl SysOps for LinuxSysOps {
     }
 }
 
-/// Recorded syscall event for deterministic mock-SysOps verification (`AT-14`, `D7`, `D9`, `D12`).
+/// Recorded syscall event for deterministic mock-SysOps lifecycle and ruleset verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MockSyscall {
     CreateRuleset {
@@ -442,6 +465,7 @@ pub struct MockSysOps {
     pub direct_signal_result: Result<(), i32>,
     pub group_signal_result: Result<(), i32>,
     pub waitid_result: Result<SigInfo, i32>,
+    pub rusage_result: RUsage,
     pub meta_override: Option<FdMeta>,
     state: RefCell<MockState>,
 }
@@ -476,6 +500,7 @@ impl MockSysOps {
                 si_status: 0,
                 ..SigInfo::default()
             }),
+            rusage_result: RUsage::default(),
             meta_override: None,
             state: RefCell::new(MockState {
                 now_ms: 0,
@@ -713,6 +738,16 @@ impl SysOps for MockSysOps {
                 pidfd: pidfd.raw_fd(),
             });
         self.waitid_result
+    }
+
+    fn waitid_pidfd_with_rusage(&self, pidfd: &SysFd) -> Result<(SigInfo, RUsage), i32> {
+        self.state
+            .borrow_mut()
+            .trace
+            .push(MockSyscall::WaitidPidfd {
+                pidfd: pidfd.raw_fd(),
+            });
+        self.waitid_result.map(|info| (info, self.rusage_result))
     }
 
     fn close_fd(&self, fd: SysFd) {

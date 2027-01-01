@@ -6,7 +6,7 @@ use landlock_pidfd_box::sys::uapi::*;
 use landlock_pidfd_policy::parse_json_with_limits;
 
 #[test]
-fn at15_fx19_uapi_struct_layouts_and_arch_flags() {
+fn uapi_struct_layouts_and_arch_flags() {
     let raw = include_str!("fixtures.json");
     let root = parse_json_with_limits(raw, 256 * 1024, 16, 32_768).unwrap();
     let uapi = root
@@ -150,6 +150,91 @@ fn at15_fx19_uapi_struct_layouts_and_arch_flags() {
         pf.get("align").unwrap().as_i64().unwrap() as usize
     );
 
+    let tv = layouts.get("TimeVal").unwrap().as_object().unwrap();
+    assert_eq!(
+        size_of::<TimeVal>(),
+        tv.get("size").unwrap().as_i64().unwrap() as usize
+    );
+    assert_eq!(
+        align_of::<TimeVal>(),
+        tv.get("align").unwrap().as_i64().unwrap() as usize
+    );
+    let tv_off = tv.get("offsets").unwrap().as_object().unwrap();
+    assert_eq!(
+        offset_of!(TimeVal, tv_sec),
+        tv_off.get("tv_sec").unwrap().as_i64().unwrap() as usize
+    );
+    assert_eq!(
+        offset_of!(TimeVal, tv_usec),
+        tv_off.get("tv_usec").unwrap().as_i64().unwrap() as usize
+    );
+
+    let ru = layouts.get("RUsage").unwrap().as_object().unwrap();
+    assert_eq!(
+        size_of::<RUsage>(),
+        ru.get("size").unwrap().as_i64().unwrap() as usize
+    );
+    assert_eq!(
+        align_of::<RUsage>(),
+        ru.get("align").unwrap().as_i64().unwrap() as usize
+    );
+    let ru_off = ru.get("offsets").unwrap().as_object().unwrap();
+    assert_eq!(
+        offset_of!(RUsage, ru_utime),
+        ru_off.get("ru_utime").unwrap().as_i64().unwrap() as usize
+    );
+    assert_eq!(
+        offset_of!(RUsage, ru_stime),
+        ru_off.get("ru_stime").unwrap().as_i64().unwrap() as usize
+    );
+    assert_eq!(
+        offset_of!(RUsage, ru_maxrss),
+        ru_off.get("ru_maxrss").unwrap().as_i64().unwrap() as usize
+    );
+    assert_eq!(
+        offset_of!(RUsage, ru_minflt),
+        ru_off.get("ru_minflt").unwrap().as_i64().unwrap() as usize
+    );
+    assert_eq!(
+        offset_of!(RUsage, ru_majflt),
+        ru_off.get("ru_majflt").unwrap().as_i64().unwrap() as usize
+    );
+    assert_eq!(
+        offset_of!(RUsage, ru_inblock),
+        ru_off.get("ru_inblock").unwrap().as_i64().unwrap() as usize
+    );
+    assert_eq!(
+        offset_of!(RUsage, ru_oublock),
+        ru_off.get("ru_oublock").unwrap().as_i64().unwrap() as usize
+    );
+    assert_eq!(
+        offset_of!(RUsage, ru_nvcsw),
+        ru_off.get("ru_nvcsw").unwrap().as_i64().unwrap() as usize
+    );
+    assert_eq!(
+        offset_of!(RUsage, ru_nivcsw),
+        ru_off.get("ru_nivcsw").unwrap().as_i64().unwrap() as usize
+    );
+
+    let constants = uapi.get("constants").unwrap().as_object().unwrap();
+    assert_eq!(
+        CLD_DUMPED as i64,
+        constants.get("CLD_DUMPED").unwrap().as_i64().unwrap()
+    );
+    let waitid_by_arch = uapi
+        .get("syscalls_arch_specific")
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .get(std::env::consts::ARCH)
+        .unwrap()
+        .as_object()
+        .unwrap();
+    assert_eq!(
+        SYS_WAITID,
+        waitid_by_arch.get("SYS_waitid").unwrap().as_i64().unwrap()
+    );
+
     // Verify openat flags match architecture table in fixtures.json.
     let arch_key = std::env::consts::ARCH;
     let arch_flags = uapi
@@ -178,14 +263,14 @@ fn at15_fx19_uapi_struct_layouts_and_arch_flags() {
     assert_eq!(O_CLOEXEC, parse_hex("O_CLOEXEC"));
     assert_eq!(O_PATH, parse_hex("O_PATH"));
 
-    // Verify F6 dev_major/dev_minor helpers match Linux sysmacros for 1:3..1:9.
+    // Verify dev_major/dev_minor helpers match Linux sysmacros for 1:3..1:9.
     assert_eq!((dev_major(0x0103), dev_minor(0x0103)), (1, 3));
     assert_eq!((dev_major(0x0109), dev_minor(0x0109)), (1, 9));
 }
 
 #[cfg(feature = "mutants")]
 #[test]
-fn d4_unpacked_path_beneath_attr_diverges_from_uapi_12_bytes() {
+fn mutant_unpacked_path_beneath_attr_diverges_from_uapi_12_bytes() {
     #[repr(C)]
     #[allow(dead_code)]
     struct UnpackedLandlockPathBeneathAttr {
@@ -197,6 +282,6 @@ fn d4_unpacked_path_beneath_attr_diverges_from_uapi_12_bytes() {
     assert_ne!(
         size_of::<UnpackedLandlockPathBeneathAttr>(),
         size_of::<LandlockPathBeneathAttr>(),
-        "D4: removing packed inflates LandlockPathBeneathAttr from 12 to 16 bytes"
+        "removing packed inflates LandlockPathBeneathAttr from 12 to 16 bytes"
     );
 }

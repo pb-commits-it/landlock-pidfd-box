@@ -68,7 +68,7 @@ fn mock_policy(
 }
 
 #[test]
-fn at14_fx10_timeout_direct_then_group_linux_lt_6_9() {
+fn timeout_direct_then_group_linux_lt_6_9() {
     let pol = mock_policy(
         200,
         0,
@@ -113,7 +113,7 @@ fn at14_fx10_timeout_direct_then_group_linux_lt_6_9() {
     // Verify monotonic remaining_ms=105 after EINTR at t=95ms.
     assert!(trace.contains(&MockSyscall::Poll { timeout_ms: 105 }));
 
-    // Verify exact NB1 order: direct pidfd_send_signal(5, 9, 0) FIRST, then kill(-42107, 9), then waitid, then close(5).
+    // Verify exact order: direct pidfd_send_signal(5, 9, 0) first, then kill(-42107, 9), then waitid, then close(5).
     let pos_direct = trace
         .iter()
         .position(|e| {
@@ -150,7 +150,7 @@ fn at14_fx10_timeout_direct_then_group_linux_lt_6_9() {
 }
 
 #[test]
-fn at14_fx10_timeout_direct_then_group_linux_ge_6_9() {
+fn timeout_direct_then_group_linux_ge_6_9() {
     let pol = mock_policy(
         200,
         0,
@@ -184,7 +184,7 @@ fn at14_fx10_timeout_direct_then_group_linux_ge_6_9() {
                 flags: 0,
             }
         })
-        .expect("NB1: direct pidfd_send_signal(5, SIGKILL, 0) MUST run first on Linux >= 6.9");
+        .expect("direct pidfd_send_signal(5, SIGKILL, 0) MUST run first on Linux >= 6.9");
     let pos_group = trace
         .iter()
         .position(|e| {
@@ -204,7 +204,7 @@ fn at14_fx10_timeout_direct_then_group_linux_ge_6_9() {
 }
 
 #[test]
-fn at14_fx10_grace_window_direct_then_group() {
+fn grace_window_direct_then_group() {
     let pol = mock_policy(
         200,
         50,
@@ -246,7 +246,7 @@ fn at14_fx10_grace_window_direct_then_group() {
                 flags: 0,
             }
         })
-        .expect("NB1 grace direct SIGTERM missing");
+        .expect("grace direct SIGTERM missing");
     let t_grp = trace
         .iter()
         .position(|e| {
@@ -271,7 +271,7 @@ fn at14_fx10_grace_window_direct_then_group() {
 }
 
 #[test]
-fn at14_fx11_boundary_exit_race_and_post_reap_forbidden() {
+fn boundary_exit_race_and_post_reap_forbidden() {
     let pol = mock_policy(
         200,
         0,
@@ -322,7 +322,7 @@ fn at14_fx11_boundary_exit_race_and_post_reap_forbidden() {
 }
 
 #[test]
-fn at14_fx18_all_subcases_a_through_g() {
+fn lifecycle_stdio_err_pipe_echild_attr_size_and_group_esrch() {
     let pol = mock_policy(
         200,
         0,
@@ -334,7 +334,7 @@ fn at14_fx18_all_subcases_a_through_g() {
         },
     );
 
-    // FX-18a: 256 KiB stdout with 64 KiB cap -> 65536 captured, stdout_truncated=true, exit 0.
+    // Subcase a: 256 KiB stdout with 64 KiB cap -> 65536 captured, stdout_truncated=true, exit 0.
     let m_a = MockSysOps::new(6, true);
     m_a.push_poll(MockPollAction::Ready {
         advance_to_ms: 1,
@@ -356,7 +356,7 @@ fn at14_fx18_all_subcases_a_through_g() {
     assert!(sum_a.stdout_truncated);
     assert_eq!(sum_a.exit_code, 0);
 
-    // FX-18b & FX-18c: simultaneous err_r + pidfd in Starting -> reads err_r BEFORE waitid -> exit 68.
+    // Subcases b & c: simultaneous err_r + pidfd in Starting -> reads err_r BEFORE waitid -> exit 68.
     let m_bc = MockSysOps::new(6, true);
     let payload = ChildStageError {
         stage: 5,
@@ -393,7 +393,7 @@ fn at14_fx18_all_subcases_a_through_g() {
         .unwrap();
     assert!(pos_read_err < pos_wait);
 
-    // FX-18d: waitid returns ECHILD -> ChildAlreadyReapedEchild (exit 68).
+    // Subcase d: waitid returns ECHILD -> ChildAlreadyReapedEchild (exit 68).
     let mut m_d = MockSysOps::new(6, true);
     m_d.waitid_result = Err(ECHILD);
     m_d.push_poll(MockPollAction::Ready {
@@ -409,7 +409,7 @@ fn at14_fx18_all_subcases_a_through_g() {
     assert_eq!(err_d, JailError::ChildAlreadyReapedEchild);
     assert_eq!(err_d.exit_code(), 68);
 
-    // FX-18e: clone3 ENOSYS fallback gate-pipe EOF -> _exit(126) without execve.
+    // Subcase e: clone3 ENOSYS fallback gate-pipe EOF -> _exit(126) without execve.
     assert_eq!(
         evaluate_fallback_gate_read(&[Err(EINTR), Ok(0)]),
         FallbackGateAction::Exit126WithoutExecve
@@ -423,7 +423,7 @@ fn at14_fx18_all_subcases_a_through_g() {
         FallbackGateAction::ProceedToStage1
     );
 
-    // FX-18f: ruleset_attr_size exact 8 / 16 / 24 / 24 across (net, scope) combinations.
+    // Subcase f: ruleset_attr_size exact 8 / 16 / 24 / 24 across (net, scope) combinations.
     let size_cases = [
         (NetMode::Unrestricted, false, false, 8usize),
         (NetMode::AllowlistTcp, false, false, 16usize),
@@ -463,7 +463,7 @@ fn at14_fx18_all_subcases_a_through_g() {
         assert_eq!(create, exp_sz, "ruleset_attr_size mismatch for {nm:?}");
     }
 
-    // FX-18g (NB1): group signal returns ESRCH on BOTH Linux < 6.9 and Linux >= 6.9 -> non-fatal TimedOut (124).
+    // Subcase g: group signal returns ESRCH on BOTH Linux < 6.9 and Linux >= 6.9 -> non-fatal TimedOut (124).
     for ge_6_9 in [false, true] {
         let mut m_g = MockSysOps::new(8, ge_6_9);
         m_g.group_signal_result = Err(ESRCH);
@@ -499,7 +499,7 @@ fn at14_fx18_all_subcases_a_through_g() {
 }
 
 #[test]
-fn at14_signalfd_supervisor_sigterm_direct_then_group() {
+fn signalfd_supervisor_sigterm_direct_then_group() {
     let pol = mock_policy(
         5000,
         500,
@@ -560,7 +560,7 @@ fn at14_signalfd_supervisor_sigterm_direct_then_group() {
 }
 
 #[test]
-fn f1_f6_pin_dev_dir_rejected_and_spoofed_rdev_rejected() {
+fn pin_dev_dir_and_spoofed_rdev_rejected() {
     // Kernel version parser check for Linux >= 6.9 PIDFD_SIGNAL_PROCESS_GROUP gating.
     assert!(parse_kernel_ge_6_9("8.0.0-1-generic"));
     assert!(parse_kernel_ge_6_9("6.12.1"));
@@ -570,7 +570,7 @@ fn f1_f6_pin_dev_dir_rejected_and_spoofed_rdev_rejected() {
     assert!(!parse_kernel_ge_6_9("5.15.0"));
     assert!(!parse_kernel_ge_6_9(""));
 
-    // F6: Valid /dev/null with st_rdev 1:3 -> SafeCharDevice.
+    // Valid /dev/null with st_rdev 1:3 -> SafeCharDevice.
     let mut m_ok = MockSysOps::new(8, true);
     m_ok.meta_override = Some(FdMeta {
         mode: S_IFCHR | 0o666,
@@ -580,7 +580,7 @@ fn f1_f6_pin_dev_dir_rejected_and_spoofed_rdev_rejected() {
     let (_fd, kind) = pin_path_no_symlinks(&m_ok, "/dev/null").unwrap();
     assert_eq!(kind, PinnedKind::SafeCharDevice);
 
-    // F6: Spoofed /dev/null with st_rdev 5:0 (/dev/tty) -> UnsupportedFileType!
+    // Spoofed /dev/null with st_rdev 5:0 (/dev/tty) -> UnsupportedFileType!
     let mut m_spoof = MockSysOps::new(8, true);
     m_spoof.meta_override = Some(FdMeta {
         mode: S_IFCHR | 0o666,
@@ -592,7 +592,7 @@ fn f1_f6_pin_dev_dir_rejected_and_spoofed_rdev_rejected() {
         Err(PinError::UnsupportedFileType { .. })
     ));
 
-    // F1 defense-in-depth at pin time: directory under /dev rejected.
+    // Defense-in-depth at pin time: directory under /dev rejected.
     let m_dir = MockSysOps::new(8, true);
     assert_eq!(
         pin_path_no_symlinks(&m_dir, "/dev/pts").unwrap_err(),
@@ -623,7 +623,7 @@ mod discriminators {
     use landlock_pidfd_box::{run_with_sys_and_mutants, RunnerMutants};
 
     #[test]
-    fn d7_reap_before_signal_rejected_by_state_machine() {
+    fn mutant_reap_before_signal_rejected_by_state_machine() {
         let pol = mock_policy(
             200,
             0,
@@ -655,7 +655,7 @@ mod discriminators {
     }
 
     #[test]
-    fn d9_undersized_ruleset_attr_caught_by_mock_sysops() {
+    fn mutant_undersized_ruleset_attr_caught_by_mock_sysops() {
         let pol = mock_policy(
             200,
             0,
@@ -693,12 +693,12 @@ mod discriminators {
                 _ => None,
             })
             .unwrap();
-        assert_eq!(sz, 16, "D9 mutant must pass undersized 16 instead of 24");
+        assert_eq!(sz, 16, "mutant must pass undersized 16 instead of 24");
         assert_ne!(sz, 24);
     }
 
     #[test]
-    fn d12_drop_direct_pidfd_signal_breaks_fx10_order_in_mock() {
+    fn mutant_drop_direct_pidfd_signal_breaks_signal_order_in_mock() {
         let pol = mock_policy(
             200,
             0,
@@ -735,7 +735,7 @@ mod discriminators {
         });
         assert!(
             !has_direct,
-            "D12 mutant must omit direct pidfd_send_signal(5, SIGKILL, 0)"
+            "mutant must omit direct pidfd_send_signal(5, SIGKILL, 0)"
         );
     }
 }
